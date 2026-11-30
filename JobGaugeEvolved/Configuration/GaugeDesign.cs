@@ -16,7 +16,10 @@ public enum LayerKind
     Text,
 }
 
-/// <summary>When a layer is shown. Slots and counts use <see cref="DesignLayer.Index"/> (1 = first).</summary>
+/// <summary>
+/// When a layer is shown. Slots and counts use <see cref="DesignLayer.Index"/> (1 = first), gauge levels
+/// <see cref="DesignLayer.Threshold"/>. New values go at the end: saved settings store the number.
+/// </summary>
 public enum LayerCondition
 {
     Always,
@@ -41,9 +44,29 @@ public enum LayerCondition
 
     /// <summary>You have at least Index Rattling Coils.</summary>
     CoilLit,
+
+    /// <summary>The left blade is lit as the recommended button (steps 1 and 2).</summary>
+    LeftRecommended,
+    LeftFlank,
+    LeftRear,
+    RightRecommended,
+    RightFlank,
+    RightRear,
+
+    /// <summary>The centre is lit for the flank finisher.</summary>
+    CentreFlank,
+
+    /// <summary>The centre is lit for the rear finisher.</summary>
+    CentreRear,
+
+    /// <summary>The Serpent Offering is below Threshold.</summary>
+    OfferingBelow,
+
+    /// <summary>The Serpent Offering is at or above Threshold.</summary>
+    OfferingAtLeast,
 }
 
-/// <summary>Which colour setting a layer takes.</summary>
+/// <summary>Which colour setting a layer takes. New values go at the end: saved settings store the number.</summary>
 public enum ColourSource
 {
     /// <summary>The layer's own colour.</summary>
@@ -60,6 +83,13 @@ public enum ColourSource
     Liquid,
     Tributes,
     Coils,
+
+    /// <summary>The colour settings themselves, whatever the gauge shows right now.</summary>
+    Recommended,
+    FlankBlade,
+    FlankCentre,
+    RearBlade,
+    RearCentre,
 }
 
 /// <summary>Layers that fill from the bottom with a gauge value (the rest is cropped off the top).</summary>
@@ -122,6 +152,9 @@ public sealed class DesignLayer
 
     public LayerCondition ShowWhen = LayerCondition.Always;
     public int Index = 1;
+
+    /// <summary>A gauge level to compare with (Serpent Offering, 0 to 100).</summary>
+    public int Threshold = 50;
     public FillSource Fill = FillSource.None;
     public PulseSource Pulse = PulseSource.None;
 
@@ -173,6 +206,7 @@ public sealed class DesignLayer
 
         Part = Math.Max(0, Part);
         Index = Math.Clamp(Index, 1, 10);
+        Threshold = Math.Clamp(Threshold, 0, 100);
         Position = Finite(Position);
         Scale = Clamp(Scale, MinScale, MaxScale, 1f);
         Rotation = float.IsFinite(Rotation) ? Rotation % 360f : 0f;

@@ -5,23 +5,6 @@ using JobGaugeEvolved.Configuration;
 
 namespace JobGaugeEvolved.Rendering;
 
-/// <summary>What a gauge tells a design: which conditions hold, its colours, levels, numbers and glow pulses.</summary>
-internal interface IDesignState
-{
-    bool Test(LayerCondition condition, int index);
-
-    /// <summary>The colour setting behind a <see cref="ColourSource"/> (never <see cref="ColourSource.Custom"/>).</summary>
-    ColorSpec Colour(ColourSource source);
-
-    /// <summary>How full a level is, 0 to 1.</summary>
-    float Fill(FillSource fill);
-
-    /// <summary>A number to show, or null to show nothing.</summary>
-    string? Text(TextSource text);
-
-    GlowStyle? PulseStyle(PulseSource pulse);
-}
-
 /// <summary>Draws a <see cref="GaugeDesign"/>: game texture parts and numbers, in gauge units.</summary>
 internal static class DesignRenderer
 {
@@ -37,7 +20,7 @@ internal static class DesignRenderer
         GameTextureCache textures, GaugeText? text, double time, bool ignoreConditions = false)
     {
         foreach (var layer in design.Layers) {
-            if (!layer.Visible || (!ignoreConditions && !state.Test(layer.ShowWhen, layer.Index))) {
+            if (!layer.Visible || (!ignoreConditions && !state.Test(layer.ShowWhen, layer.Index, layer.Threshold))) {
                 continue;
             }
 

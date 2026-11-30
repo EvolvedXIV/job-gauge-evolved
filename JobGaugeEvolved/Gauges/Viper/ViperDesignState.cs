@@ -7,7 +7,7 @@ namespace JobGaugeEvolved.Gauges.Viper;
 /// <summary>The Viper gauge's state as a design sees it: lit blades and centre, tributes, coils, the liquid level.</summary>
 internal sealed class ViperDesignState(ViperSnapshot snapshot, ViperHighlights highlights, ViperConfig config) : IDesignState
 {
-    public bool Test(LayerCondition condition, int index) => condition switch
+    public bool Test(LayerCondition condition, int index, int threshold) => condition switch
     {
         LayerCondition.Always => true,
         LayerCondition.LeftLit => highlights.Left != BladeGlow.None,
@@ -23,6 +23,16 @@ internal sealed class ViperDesignState(ViperSnapshot snapshot, ViperHighlights h
         LayerCondition.TributeLit => snapshot.Reawakened && index <= Math.Min(snapshot.AnguineTribute, ViperLogic.TributeMax(snapshot.Level)),
         LayerCondition.CoilSlot => index <= ViperLogic.CoilMax(snapshot.Level),
         LayerCondition.CoilLit => index <= Math.Min(snapshot.RattlingCoils, ViperLogic.CoilMax(snapshot.Level)),
+        LayerCondition.LeftRecommended => highlights.Left == BladeGlow.Recommended,
+        LayerCondition.LeftFlank => highlights.Left == BladeGlow.Flank,
+        LayerCondition.LeftRear => highlights.Left == BladeGlow.Rear,
+        LayerCondition.RightRecommended => highlights.Right == BladeGlow.Recommended,
+        LayerCondition.RightFlank => highlights.Right == BladeGlow.Flank,
+        LayerCondition.RightRear => highlights.Right == BladeGlow.Rear,
+        LayerCondition.CentreFlank => highlights.Center && highlights.Step == ViperStep.FlankFinisher,
+        LayerCondition.CentreRear => highlights.Center && highlights.Step == ViperStep.RearFinisher,
+        LayerCondition.OfferingBelow => snapshot.SerpentOffering < threshold,
+        LayerCondition.OfferingAtLeast => snapshot.SerpentOffering >= threshold,
         _ => false,
     };
 
@@ -34,6 +44,10 @@ internal sealed class ViperDesignState(ViperSnapshot snapshot, ViperHighlights h
         ColourSource.Liquid => config.LiquidColor,
         ColourSource.Tributes => config.TributeColor,
         ColourSource.Coils => config.CoilColor,
+        ColourSource.FlankBlade => config.FlankColor,
+        ColourSource.FlankCentre => config.FlankCenterColor,
+        ColourSource.RearBlade => config.RearColor,
+        ColourSource.RearCentre => config.RearCenterColor,
         _ => config.RecommendColor,
     };
 

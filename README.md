@@ -59,9 +59,11 @@ at runtime (nothing from the game is shipped):
 - `/jge textures`, the texture explorer: a gauge's textures with every part the game cuts from them outlined and
   numbered. Select a part to preview it recoloured, then **Add to design**.
 - `/jge design`, the gauge designer: stack parts into layers (front at the top), drag them into place, scale, rotate,
-  flip, and set each layer's opacity, additive blending, intensity, colour, the state it shows in (a blade lit, a
-  tribute lit, Reawakened, …), whether it fills with the Serpent Offering and which glow it pulses with. Add text
-  layers for the gauge value and the Reawaken timer. Preview any combo state, or tick **Use it for the live gauge**
+  flip, and set each layer's opacity, additive blending, intensity, colour (its own, one of the gauge's colour
+  settings by name, or whatever a blade or the centre is lit with right now), the state it shows in (each blade as
+  recommended, flank or rear, the centre as flank or rear, the Serpent Offering below or at/above a value, a tribute
+  lit, Reawakened, …), whether it fills with the Serpent Offering and which glow it pulses with. Add text layers for
+  the gauge value and the Reawaken timer. Double-click a layer to rename it. Preview any combo state, or tick **Use it for the live gauge**
   to play with it. **Copy design** gives a line of text to send, so it can become the built-in look.
 - Colour modes, as a game texture keeps its own colours: **Multiply** keeps only colour it already has (a teal glow
   can't turn red), **Colourise** turns it into brightness first so any colour works, and **Hue shift** turns its

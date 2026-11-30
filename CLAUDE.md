@@ -32,7 +32,8 @@ parts from the addon's ULD via Lumina's `UldFile`); never commit or publish extr
 
 Gauge designs (`Configuration/GaugeDesign.cs`: layers of ULD parts and text, tested) are composed in the designer
 (`Windows/DesignerWindow.cs`, testing builds) and drawn by `Rendering/DesignRenderer.cs` in every build, when the
-gauge's `UseDesign` is on. A gauge tells a design its state through `IDesignState` (`Gauges/Viper/ViperDesignState.cs`).
+gauge's `UseDesign` is on. A gauge tells a design its state through `Rendering/IDesignState.cs` (Viper: `Gauges/Viper/ViperDesignState.cs`,
+tested); new `LayerCondition`/`ColourSource` values go at the end, since saved settings store their numbers.
 `Rendering/GameTextureCache.cs` resolves parts and builds recoloured copies (`Rendering/Recolor.cs`, tested: colourise,
 hue shift) by reading the texture back and creating a new one.
 

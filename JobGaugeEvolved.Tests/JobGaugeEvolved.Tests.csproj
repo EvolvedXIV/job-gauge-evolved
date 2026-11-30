@@ -28,6 +28,8 @@
         <Compile Include="../JobGaugeEvolved/Rendering/Recolor.cs" Link="Plugin/Recolor.cs" />
         <Compile Include="../JobGaugeEvolved/Rendering/LayerGeometry.cs" Link="Plugin/LayerGeometry.cs" />
         <Compile Include="../JobGaugeEvolved/Configuration/GaugeDesign.cs" Link="Plugin/GaugeDesign.cs" />
+        <Compile Include="../JobGaugeEvolved/Rendering/IDesignState.cs" Link="Plugin/IDesignState.cs" />
+        <Compile Include="../JobGaugeEvolved/Gauges/Viper/ViperDesignState.cs" Link="Plugin/ViperDesignState.cs" />
         <Compile Include="../JobGaugeEvolved/Native/CoverRules.cs" Link="Plugin/CoverRules.cs" />
         <Compile Include="../JobGaugeEvolved/Gauges/Viper/ViperLayers.cs" Link="Plugin/ViperLayers.cs" />
         <Compile Include="../JobGaugeEvolved/Gauges/Viper/ViperIds.cs" Link="Plugin/ViperIds.cs" />
