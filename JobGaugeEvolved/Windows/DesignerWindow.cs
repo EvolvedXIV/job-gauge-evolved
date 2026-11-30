@@ -1,5 +1,7 @@
 #if TESTING
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -107,6 +109,16 @@ internal sealed class DesignerWindow : Window
     private int renaming = -1;
     private bool focusRename;
 
+    // Saved designs (files), per gauge.
+    private readonly Dictionary<string, DesignLibrary> libraries = new();
+    private IReadOnlyList<string>? savedNames;
+    private bool libraryDirty;        // the working design changed since it was last saved or loaded
+    private string saveAsName = string.Empty;
+    private string? pendingLoad;      // a saved design to switch to once unsaved changes are dealt with ("" = new)
+    private bool openSaveAs;
+    private bool openDiscard;
+    private bool openDelete;
+
     public DesignerWindow(Plugin plugin) : base("Gauge designer (testing build)###JobGaugeEvolvedDesigner")
     {
         this.plugin = plugin;
@@ -162,6 +174,7 @@ internal sealed class DesignerWindow : Window
 
     public override void Draw()
     {
+        DrawLibrary();
         DrawToolbar();
         ImGui.Separator();
 
@@ -200,6 +213,261 @@ internal sealed class DesignerWindow : Window
         if (unsaved) {
             plugin.Configuration.Save();
             unsaved = false;
+        }
+    }
+
+    private DesignLibrary Library
+    {
+        get
+        {
+            if (!libraries.TryGetValue(Gauge.Name, out var library)) {
+                var folder = Path.Combine(Service.PluginInterface.ConfigDirectory.FullName, "designs", Gauge.Name);
+                libraries[Gauge.Name] = library = new DesignLibrary(folder);
+            }
+
+            return library;
+        }
+    }
+
+    private IReadOnlyList<string> SavedNames
+    {
+        get
+        {
+            if (savedNames is null) {
+                try {
+                    savedNames = Library.Names();
+                }
+                catch (Exception e) {
+                    Service.Log.Error(e, "Listing saved designs failed");
+                    savedNames = [];
+                }
+            }
+
+            return savedNames;
+        }
+    }
+
+    private bool IsSaved => SavedNames.Contains(Design.Name, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Saved designs: pick one to work on, save, save under a new name, delete.</summary>
+    private void DrawLibrary()
+    {
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Design");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(280 * ImGuiHelpers.GlobalScale);
+        var title = (IsSaved ? Design.Name : $"{Design.Name} (not saved)") + (libraryDirty ? " *" : string.Empty);
+        using (var combo = ImRaii.Combo("##designs", title)) {
+            if (combo) {
+                if (ImGui.Selectable("New empty design")) {
+                    RequestLoad(string.Empty);
+                }
+
+                ImGui.Separator();
+                if (SavedNames.Count == 0) {
+                    ImGui.TextDisabled("No saved designs yet: use Save as…");
+                }
+
+                foreach (var name in SavedNames) {
+                    if (ImGui.Selectable(name, name.Equals(Design.Name, StringComparison.OrdinalIgnoreCase))) {
+                        RequestLoad(name);
+                    }
+                }
+            }
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Save")) {
+            if (IsSaved) {
+                SaveAs(Design.Name);
+            }
+            else {
+                OpenSaveAs();
+            }
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Save as…")) {
+            OpenSaveAs();
+        }
+
+        ImGui.SameLine();
+        using (ImRaii.Disabled(!IsSaved)) {
+            if (ImGui.Button("Delete")) {
+                openDelete = true;
+            }
+        }
+
+        Widgets.HelpMarker("Designs are saved as files in the plugin's settings folder (designs/" + Gauge.Name +
+                           "), apart from the settings, so they survive updates and switching versions. " +
+                           "The design shown here is the one you work on; \"Use it for the live gauge\" draws it in game.");
+
+        DrawLibraryPopups();
+    }
+
+    private void OpenSaveAs()
+    {
+        saveAsName = IsSaved ? Design.Name : string.Empty;
+        openSaveAs = true;
+    }
+
+    private void DrawLibraryPopups()
+    {
+        // Opened here, at the same level as the popups, so their IDs match.
+        if (openSaveAs) {
+            ImGui.OpenPopup("Save design as###jge-save-as");
+            openSaveAs = false;
+        }
+
+        if (openDiscard) {
+            ImGui.OpenPopup("Unsaved changes###jge-discard");
+            openDiscard = false;
+        }
+
+        if (openDelete) {
+            ImGui.OpenPopup("Delete design###jge-delete");
+            openDelete = false;
+        }
+
+        if (ImGui.BeginPopupModal("Save design as###jge-save-as", ImGuiWindowFlags.AlwaysAutoResize)) {
+            ImGui.TextUnformatted("Name:");
+            ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
+            if (ImGui.IsWindowAppearing()) {
+                ImGui.SetKeyboardFocusHere();
+            }
+
+            var enter = ImGui.InputText("##save-as-name", ref saveAsName, DesignLibrary.MaxNameLength, ImGuiInputTextFlags.EnterReturnsTrue);
+            var clean = DesignLibrary.CleanName(saveAsName);
+            if (clean.Length > 0 && SavedNames.Contains(clean, StringComparer.OrdinalIgnoreCase)) {
+                ImGui.TextColored(new Vector4(1f, 0.75f, 0.35f, 1f), $"Replaces the saved design \"{clean}\".");
+            }
+
+            using (ImRaii.Disabled(clean.Length == 0)) {
+                if (ImGui.Button("Save") || (enter && clean.Length > 0)) {
+                    SaveAs(clean);
+                    ImGui.CloseCurrentPopup();
+                }
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Cancel")) {
+                pendingLoad = null;
+                ImGui.CloseCurrentPopup();
+            }
+
+            ImGui.EndPopup();
+        }
+
+        if (ImGui.BeginPopupModal("Unsaved changes###jge-discard", ImGuiWindowFlags.AlwaysAutoResize)) {
+            ImGui.TextUnformatted($"\"{Design.Name}\" has changes that are not saved.");
+            if (IsSaved && ImGui.Button("Save them, then switch")) {
+                SaveAs(Design.Name);
+                Load(pendingLoad);
+                ImGui.CloseCurrentPopup();
+            }
+
+            if (IsSaved) {
+                ImGui.SameLine();
+            }
+
+            if (ImGui.Button("Discard them")) {
+                Load(pendingLoad);
+                ImGui.CloseCurrentPopup();
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Cancel")) {
+                pendingLoad = null;
+                ImGui.CloseCurrentPopup();
+            }
+
+            ImGui.EndPopup();
+        }
+
+        if (ImGui.BeginPopupModal("Delete design###jge-delete", ImGuiWindowFlags.AlwaysAutoResize)) {
+            ImGui.TextUnformatted($"Delete the saved design \"{Design.Name}\"? Its file is removed.");
+            ImGui.TextDisabled("The design stays open here until you switch, so it can still be saved again.");
+            if (ImGui.Button("Delete")) {
+                try {
+                    Library.Delete(Design.Name);
+                    status = $"Deleted \"{Design.Name}\".";
+                }
+                catch (Exception e) {
+                    status = $"Could not delete it: {e.Message}";
+                }
+
+                savedNames = null;
+                libraryDirty = true;
+                ImGui.CloseCurrentPopup();
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Cancel")) {
+                ImGui.CloseCurrentPopup();
+            }
+
+            ImGui.EndPopup();
+        }
+    }
+
+    /// <summary>Switches to a saved design ("" for a new empty one), asking first if there are unsaved changes.</summary>
+    private void RequestLoad(string name)
+    {
+        if (libraryDirty && Design.Layers.Count > 0) {
+            pendingLoad = name;
+            openDiscard = true;
+            return;
+        }
+
+        Load(name);
+    }
+
+    private void Load(string? name)
+    {
+        pendingLoad = null;
+        if (name is null) {
+            return;
+        }
+
+        GaugeDesign? design;
+        if (name.Length == 0) {
+            design = new GaugeDesign { Name = "New design" };
+        }
+        else {
+            try {
+                design = Library.Load(name);
+            }
+            catch (Exception e) {
+                status = $"Could not open \"{name}\": {e.Message}";
+                return;
+            }
+
+            if (design is null) {
+                status = $"\"{name}\" is not a design file.";
+                return;
+            }
+        }
+
+        Gauge.Config.Design = design;
+        selected = -1;
+        libraryDirty = false;
+        status = name.Length == 0 ? "New design." : $"Opened \"{name}\".";
+        unsaved = true;
+    }
+
+    private void SaveAs(string name)
+    {
+        try {
+            if (Library.Save(name, Design) is { } saved) {
+                Design.Name = saved;
+                libraryDirty = false;
+                savedNames = null;
+                status = $"Saved \"{saved}\".";
+                unsaved = true;
+            }
+        }
+        catch (Exception e) {
+            status = $"Could not save: {e.Message}";
         }
     }
 
@@ -561,6 +829,7 @@ internal sealed class DesignerWindow : Window
     {
         Design.Sanitize();
         unsaved = true;
+        libraryDirty = true;
     }
 }
 #endif

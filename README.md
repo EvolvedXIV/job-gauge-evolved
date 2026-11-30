@@ -63,7 +63,11 @@ at runtime (nothing from the game is shipped):
   settings by name, or whatever a blade or the centre is lit with right now), the state it shows in (each blade as
   recommended, flank or rear, the centre as flank or rear, the Serpent Offering below or at/above a value, a tribute
   lit, Reawakened, …), whether it fills with the Serpent Offering and which glow it pulses with. Add text layers for
-  the gauge value and the Reawaken timer. Double-click a layer to rename it. Preview any combo state, or tick **Use it for the live gauge**
+  the gauge value and the Reawaken timer. Double-click a layer to rename it.
+- Saved designs: **Save as…** names the design and saves it as a file in the plugin's settings folder
+  (`designs/<Job>/<name>.json`), apart from the settings, so it survives updates and switching versions. The design
+  dropdown lists them all to switch between (it asks before dropping unsaved changes); **Save** updates the open one,
+  **Delete** removes its file. Preview any combo state, or tick **Use it for the live gauge**
   to play with it. **Copy design** gives a line of text to send, so it can become the built-in look.
 - Colour modes, as a game texture keeps its own colours: **Multiply** keeps only colour it already has (a teal glow
   can't turn red), **Colourise** turns it into brightness first so any colour works, and **Hue shift** turns its

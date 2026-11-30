@@ -247,6 +247,8 @@ public sealed class GaugeDesign
         Converters = { new JsonStringEnumConverter(), new Vector2Converter(), new Vector4Converter() },
     };
 
+    private static readonly JsonSerializerOptions JsonIndented = new(Json) { WriteIndented = true };
+
     public GaugeDesign Clone()
     {
         var copy = (GaugeDesign)MemberwiseClone();
@@ -264,8 +266,8 @@ public sealed class GaugeDesign
         }
     }
 
-    /// <summary>The design as one line of text, to copy and send.</summary>
-    public string ToJson() => JsonSerializer.Serialize(this, Json);
+    /// <summary>The design as text: one line to copy and send, or indented for a file.</summary>
+    public string ToJson(bool indented = false) => JsonSerializer.Serialize(this, indented ? JsonIndented : Json);
 
     /// <summary>A design from <see cref="ToJson"/> text, sanitised; null if it isn't one.</summary>
     public static GaugeDesign? FromJson(string? text)
