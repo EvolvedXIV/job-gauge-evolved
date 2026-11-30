@@ -11,7 +11,7 @@ public sealed class Plugin : IDalamudPlugin
 {
     private const string Command = "/jge";
 #if TESTING
-    private const string Arguments = "config|debug|textures";
+    private const string Arguments = "config|debug|textures|design";
 
     /// <summary>Whether this is a testing build, with the testing tools compiled in.</summary>
     internal const bool IsTestingBuild = true;
@@ -25,6 +25,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly DebugWindow debugWindow;
 #if TESTING
     private readonly TextureExplorerWindow textureWindow;
+    private readonly DesignerWindow designerWindow;
 #endif
 
     internal PluginConfiguration Configuration { get; }
@@ -32,6 +33,8 @@ public sealed class Plugin : IDalamudPlugin
 
 #if TESTING
     internal void OpenTextures() => textureWindow.IsOpen = true;
+
+    internal DesignerWindow Designer => designerWindow;
 #endif
 
     public Plugin(IDalamudPluginInterface pluginInterface)
@@ -46,8 +49,10 @@ public sealed class Plugin : IDalamudPlugin
         windowSystem.AddWindow(configWindow);
         windowSystem.AddWindow(debugWindow);
 #if TESTING
+        designerWindow = new DesignerWindow(this);
         textureWindow = new TextureExplorerWindow(this);
         windowSystem.AddWindow(textureWindow);
+        windowSystem.AddWindow(designerWindow);
 #endif
 
         // The gauges subscribed to Draw first, so these windows are drawn on top of them.
@@ -59,7 +64,8 @@ public sealed class Plugin : IDalamudPlugin
         {
             HelpMessage = "Open the Job Gauge Evolved settings. \"/jge debug\" shows live gauge values." +
 #if TESTING
-                          " \"/jge textures\" (testing build) shows the game's gauge textures and their parts." +
+                          " Testing build: \"/jge textures\" shows the game's gauge textures and their parts, " +
+                          "\"/jge design\" composes a gauge from them." +
 #endif
                           string.Empty,
         });
@@ -93,6 +99,10 @@ public sealed class Plugin : IDalamudPlugin
 #if TESTING
             case "textures":
                 textureWindow.Toggle();
+                break;
+
+            case "design":
+                designerWindow.Toggle();
                 break;
 #endif
 

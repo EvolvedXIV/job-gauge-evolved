@@ -46,6 +46,12 @@ public abstract class GaugeConfig
     /// <summary>How highlights glow and pulse.</summary>
     public GlowStyle Glow = new();
 
+    /// <summary>A gauge made of game texture parts in the gauge designer (testing builds), drawn when <see cref="UseDesign"/>.</summary>
+    public GaugeDesign Design = new();
+
+    /// <summary>Draw <see cref="Design"/> instead of the gauge's own art.</summary>
+    public bool UseDesign;
+
     /// <summary>How far beyond the art the gauge's glows can reach, in gauge units.</summary>
     public virtual float GlowReach => Glow.Gap + Glow.Width;
 
@@ -64,6 +70,8 @@ public abstract class GaugeConfig
         HudAnchor = Math.Max(0, HudAnchor);
         Glow ??= new GlowStyle();
         Glow.Sanitize();
+        Design ??= new GaugeDesign();
+        Design.Sanitize();
         if (!Enum.IsDefined(PositionMode)) {
             PositionMode = PositionMode.Free;
         }

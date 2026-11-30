@@ -1,0 +1,282 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using JobGaugeEvolved.Rendering;
+
+namespace JobGaugeEvolved.Configuration;
+
+public enum LayerKind
+{
+    /// <summary>A part of a game texture, from a ULD file.</summary>
+    Part,
+
+    /// <summary>A number from the gauge (its value, a timer).</summary>
+    Text,
+}
+
+/// <summary>When a layer is shown. Slots and counts use <see cref="DesignLayer.Index"/> (1 = first).</summary>
+public enum LayerCondition
+{
+    Always,
+    LeftLit,
+    RightLit,
+    CentreLit,
+    AnyLit,
+    LeftNotLit,
+    RightNotLit,
+    CentreNotLit,
+    Reawakened,
+    NotReawakened,
+
+    /// <summary>The Index-th Anguine Tribute exists at your level (lit or not).</summary>
+    TributeSlot,
+
+    /// <summary>The Index-th Anguine Tribute is lit (while Reawakened).</summary>
+    TributeLit,
+
+    /// <summary>The Index-th Rattling Coil exists at your level.</summary>
+    CoilSlot,
+
+    /// <summary>You have at least Index Rattling Coils.</summary>
+    CoilLit,
+}
+
+/// <summary>Which colour setting a layer takes.</summary>
+public enum ColourSource
+{
+    /// <summary>The layer's own colour.</summary>
+    Custom,
+
+    /// <summary>Whatever the left blade is lit with right now (recommended, flank or rear).</summary>
+    LeftBlade,
+
+    RightBlade,
+
+    /// <summary>The centre's flank or rear colour, whichever finisher is next.</summary>
+    Centre,
+
+    Liquid,
+    Tributes,
+    Coils,
+}
+
+/// <summary>Layers that fill from the bottom with a gauge value (the rest is cropped off the top).</summary>
+public enum FillSource
+{
+    None,
+    SerpentOffering,
+}
+
+/// <summary>Which glow's pulse a layer follows (it grows slightly and fades with each pulse).</summary>
+public enum PulseSource
+{
+    None,
+    BladeGlow,
+    CentreGlow,
+}
+
+public enum TextSource
+{
+    SerpentOffering,
+    ReawakenTimer,
+}
+
+/// <summary>One layer of a <see cref="GaugeDesign"/>. Positions are in gauge units: standard-resolution texture pixels.</summary>
+[Serializable]
+public sealed class DesignLayer
+{
+    public string Name = "Layer";
+    public LayerKind Kind = LayerKind.Part;
+    public bool Visible = true;
+
+    /// <summary>The ULD file and the part in it ("list.index" in the texture explorer).</summary>
+    public string Uld = string.Empty;
+    public uint List;
+    public int Part;
+    public bool HiRes = true;
+
+    /// <summary>The layer's centre, relative to the gauge's anchor point (0, 0).</summary>
+    public Vector2 Position;
+    public float Scale = 1f;
+
+    /// <summary>Clockwise, in degrees.</summary>
+    public float Rotation;
+    public bool FlipX;
+    public bool FlipY;
+
+    public float Opacity = 1f;
+    public bool Additive;
+
+    /// <summary>Above 1 the layer is drawn again on top of itself (brighter glows).</summary>
+    public float Intensity = 1f;
+
+    public RecolorMode Recolor = RecolorMode.None;
+    public ColourSource Colour = ColourSource.Custom;
+    public Vector4 CustomColour = Vector4.One;
+
+    /// <summary>For <see cref="RecolorMode.HueShift"/>: multipliers on the texture's own saturation and brightness.</summary>
+    public float Saturation = 1f;
+    public float Brightness = 1f;
+
+    public LayerCondition ShowWhen = LayerCondition.Always;
+    public int Index = 1;
+    public FillSource Fill = FillSource.None;
+    public PulseSource Pulse = PulseSource.None;
+
+    public TextSource Text = TextSource.SerpentOffering;
+
+    /// <summary>Text height in gauge units.</summary>
+    public float TextSize = 18f;
+
+    public const float MinScale = 0.05f;
+    public const float MaxScale = 8f;
+    public const float MaxIntensity = 4f;
+
+    /// <summary>"list.index" of the part, as the texture explorer shows it.</summary>
+    public string PartLabel() => $"{List}.{Part}";
+
+    public DesignLayer Clone() => (DesignLayer)MemberwiseClone();
+
+    public void Sanitize()
+    {
+        Name ??= "Layer";
+        Uld ??= string.Empty;
+        if (!Enum.IsDefined(Kind)) {
+            Kind = LayerKind.Part;
+        }
+
+        if (!Enum.IsDefined(Recolor)) {
+            Recolor = RecolorMode.None;
+        }
+
+        if (!Enum.IsDefined(Colour)) {
+            Colour = ColourSource.Custom;
+        }
+
+        if (!Enum.IsDefined(ShowWhen)) {
+            ShowWhen = LayerCondition.Always;
+        }
+
+        if (!Enum.IsDefined(Fill)) {
+            Fill = FillSource.None;
+        }
+
+        if (!Enum.IsDefined(Pulse)) {
+            Pulse = PulseSource.None;
+        }
+
+        if (!Enum.IsDefined(Text)) {
+            Text = TextSource.SerpentOffering;
+        }
+
+        Part = Math.Max(0, Part);
+        Index = Math.Clamp(Index, 1, 10);
+        Position = Finite(Position);
+        Scale = Clamp(Scale, MinScale, MaxScale, 1f);
+        Rotation = float.IsFinite(Rotation) ? Rotation % 360f : 0f;
+        Opacity = Clamp(Opacity, 0f, 1f, 1f);
+        Intensity = Clamp(Intensity, 0f, MaxIntensity, 1f);
+        Saturation = Clamp(Saturation, 0f, 2f, 1f);
+        Brightness = Clamp(Brightness, 0f, 2f, 1f);
+        TextSize = Clamp(TextSize, 4f, 200f, 18f);
+        CustomColour = float.IsFinite(CustomColour.X + CustomColour.Y + CustomColour.Z + CustomColour.W)
+            ? Vector4.Clamp(CustomColour, Vector4.Zero, Vector4.One)
+            : Vector4.One;
+
+        static float Clamp(float value, float min, float max, float fallback) =>
+            float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
+
+        static Vector2 Finite(Vector2 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) ? v : Vector2.Zero;
+    }
+}
+
+/// <summary>
+/// A gauge made of game texture parts (and text), composed in the gauge designer. Only part references and numbers:
+/// the textures are read from the player's game install, so no game art is ever shipped. Layers draw in list order,
+/// the first at the back.
+/// </summary>
+[Serializable]
+public sealed class GaugeDesign
+{
+    public const int CurrentVersion = 1;
+
+    public int Version = CurrentVersion;
+    public string Name = "Design";
+    public List<DesignLayer> Layers = new();
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        IncludeFields = true,
+        WriteIndented = false,
+        Converters = { new JsonStringEnumConverter(), new Vector2Converter(), new Vector4Converter() },
+    };
+
+    public GaugeDesign Clone()
+    {
+        var copy = (GaugeDesign)MemberwiseClone();
+        copy.Layers = Layers.ConvertAll(l => l.Clone());
+        return copy;
+    }
+
+    public void Sanitize()
+    {
+        Name ??= "Design";
+        Layers ??= new List<DesignLayer>();
+        Layers.RemoveAll(l => l is null);
+        foreach (var layer in Layers) {
+            layer.Sanitize();
+        }
+    }
+
+    /// <summary>The design as one line of text, to copy and send.</summary>
+    public string ToJson() => JsonSerializer.Serialize(this, Json);
+
+    /// <summary>A design from <see cref="ToJson"/> text, sanitised; null if it isn't one.</summary>
+    public static GaugeDesign? FromJson(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) {
+            return null;
+        }
+
+        try {
+            var design = JsonSerializer.Deserialize<GaugeDesign>(text.Trim(), Json);
+            if (design is null || design.Version < 1 || design.Version > CurrentVersion) {
+                return null;
+            }
+
+            design.Sanitize();
+            return design;
+        }
+        catch (JsonException) {
+            return null;
+        }
+    }
+
+    private sealed class Vector2Converter : JsonConverter<Vector2>
+    {
+        public override Vector2 Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            var values = JsonSerializer.Deserialize<float[]>(ref reader, options);
+            return values is { Length: 2 } ? new Vector2(values[0], values[1]) : throw new JsonException("expected [x, y]");
+        }
+
+        public override void Write(Utf8JsonWriter writer, Vector2 value, JsonSerializerOptions options) =>
+            JsonSerializer.Serialize(writer, new[] { value.X, value.Y }, options);
+    }
+
+    private sealed class Vector4Converter : JsonConverter<Vector4>
+    {
+        public override Vector4 Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            var values = JsonSerializer.Deserialize<float[]>(ref reader, options);
+            return values is { Length: 4 }
+                ? new Vector4(values[0], values[1], values[2], values[3])
+                : throw new JsonException("expected [r, g, b, a]");
+        }
+
+        public override void Write(Utf8JsonWriter writer, Vector4 value, JsonSerializerOptions options) =>
+            JsonSerializer.Serialize(writer, new[] { value.X, value.Y, value.Z, value.W }, options);
+    }
+}

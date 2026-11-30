@@ -25,23 +25,27 @@ internal sealed unsafe class ViperGauge : IJobGauge
     private const float StoneGlowSize = 0.5f;
 
     private readonly ViperConfig config;
+    private readonly GameTextureCache textures;
+    private readonly ArtBox artBounds;
+    private readonly Vector2 artCentre;
     private readonly ColorSpec surfaceColor = new();
     private ViperSnapshot snapshot;
     private ViperHighlights highlights = ViperHighlights.None;
 
-    public ViperGauge(ViperConfig config)
+    public ViperGauge(ViperConfig config, GameTextureCache textures)
     {
         this.config = config;
+        this.textures = textures;
         Art = new ArtAtlas("Viper");
 
         var layout = Art.Layout;
         var timer = layout.Anchor(ViperLayers.TimerAnchor);
         var timerHeight = timer.Value("height");
-        Bounds = layout.Bounds(
+        artBounds = layout.Bounds(
             mirrored: layer => ViperLayers.IsMirrored(layer.Name),
             maxSlots: slot => slot == ViperLayers.GemSlot ? ViperLogic.TributeMax(100) : ViperLogic.CoilMax(100),
             extra: [new ArtBox(timer.X - timerHeight * 2f, timer.Y - timerHeight / 2f - 2f, timerHeight * 4f, timerHeight + 4f)]);
-        Centre = layout.Anchor(ViperLayers.CentreAnchor).Point;
+        artCentre = layout.Anchor(ViperLayers.CentreAnchor).Point;
     }
 
     public uint JobId => ViperIds.Job;
@@ -49,8 +53,13 @@ internal sealed unsafe class ViperGauge : IJobGauge
     public JobRole Role => JobRole.Melee;
     public GaugeConfig Config => config;
     public ArtAtlas Art { get; }
-    public ArtBox Bounds { get; }
-    public Vector2 Centre { get; }
+    /// <summary>Whether the live gauge draws the designer's design instead of its own art.</summary>
+    private bool UsingDesign => config.UseDesign && config.Design.Layers.Count > 0;
+
+    public ArtBox Bounds => UsingDesign ? DesignRenderer.Bounds(config.Design, textures) : artBounds;
+
+    // A design is placed by its (0, 0) point, the cross in the designer.
+    public Vector2 Centre => UsingDesign ? Vector2.Zero : artCentre;
     public IReadOnlyList<string> GameAddons { get; } = [VipersightAddon, SerpentOfferingsAddon];
     public IReadOnlyList<string> GameGaugeNames { get; } = ["Vipersight", "Serpent Offerings Gauge"];
 
@@ -128,8 +137,24 @@ internal sealed unsafe class ViperGauge : IJobGauge
         return true;
     }
 
+    public IDesignState DesignState(int? previewState)
+    {
+        if (previewState is { } index) {
+            var preview = ViperPreview.States[Math.Clamp(index, 0, ViperPreview.States.Length - 1)].Snapshot;
+            return new ViperDesignState(preview, ViperLogic.Evaluate(preview), config);
+        }
+
+        return new ViperDesignState(snapshot, highlights, config);
+    }
+
     public void Draw(GaugeCanvas canvas, GaugeText text, double time)
     {
+        if (UsingDesign) {
+            DesignRenderer.Draw(canvas.DrawList, config.Design, canvas.Origin, canvas.Scale,
+                new ViperDesignState(snapshot, highlights, config), textures, text, time);
+            return;
+        }
+
         var s = snapshot;
         var h = highlights;
         var layout = canvas.Layout;

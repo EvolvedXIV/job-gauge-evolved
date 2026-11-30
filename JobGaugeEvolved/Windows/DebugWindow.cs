@@ -34,6 +34,11 @@ internal sealed class DebugWindow : Window
         if (ImGui.SmallButton("Game textures (testing build)")) {
             plugin.OpenTextures();
         }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Gauge designer (testing build)")) {
+            plugin.Designer.IsOpen = true;
+        }
 #endif
         ImGui.Separator();
         gauge.DrawDebug();

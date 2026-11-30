@@ -53,6 +53,11 @@ internal interface IJobGauge : IDisposable
     /// </summary>
     void Update(int? previewState);
 
+    /// <summary>
+    /// The gauge's state for a design: the made-up <paramref name="previewState"/>, or the last reading of the game.
+    /// </summary>
+    IDesignState DesignState(int? previewState);
+
     /// <summary>Draws the gauge (ImGui, every frame while visible).</summary>
     void Draw(GaugeCanvas canvas, GaugeText text, double time);
 

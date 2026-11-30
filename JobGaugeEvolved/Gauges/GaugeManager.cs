@@ -39,7 +39,7 @@ internal sealed class GaugeManager : IDisposable
     public GaugeManager(PluginConfiguration config)
     {
         this.config = config;
-        Gauges = [new ViperGauge(config.Viper)];
+        Gauges = [new ViperGauge(config.Viper, Textures)];
         hider = new NativeGaugeHider(Gauges.SelectMany(g => g.GameAddons));
 
         Service.Framework.Update += OnUpdate;
@@ -47,6 +47,12 @@ internal sealed class GaugeManager : IDisposable
     }
 
     public IReadOnlyList<IJobGauge> Gauges { get; }
+
+    /// <summary>The gauges' text in the game's font (also used by the gauge designer).</summary>
+    public GaugeText Text => text;
+
+    /// <summary>Game UI textures and their recoloured copies, for gauge designs.</summary>
+    public GameTextureCache Textures { get; } = new();
 
     /// <summary>Lets the visible gauge be dragged with the mouse (set by the settings window).</summary>
     public bool Unlocked
@@ -91,6 +97,7 @@ internal sealed class GaugeManager : IDisposable
         hider.Dispose();
         text.Dispose();
         AdditiveBlend.Dispose();
+        Textures.Dispose();
         foreach (var gauge in Gauges) {
             gauge.Dispose();
         }
@@ -159,6 +166,7 @@ internal sealed class GaugeManager : IDisposable
     private void OnDraw()
     {
         screen = ImGuiHelpers.MainViewport.Size;
+        Textures.Tick();
         if (visible is not { } gauge) {
             LastDrawn = null;
             return;
