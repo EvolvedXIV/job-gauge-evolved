@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
+using Dalamud.Interface.Components;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using Dalamud.Interface.Windowing;
@@ -106,6 +108,13 @@ internal sealed class DesignerWindow : Window
     private bool dragging;
     private string? status;
     private bool unsaved;
+
+    // Undo: one step per change (a whole drag or slider move), recorded when it is let go.
+    private const int MaxUndo = 30;
+    private readonly UndoHistory<GaugeDesign> history = new(MaxUndo);
+    private GaugeDesign? tracked;      // the design the history belongs to
+    private GaugeDesign? committed;    // a copy of it as of the last recorded step
+    private bool pendingCommit;
     private int renaming = -1;
     private bool focusRename;
 
@@ -174,6 +183,8 @@ internal sealed class DesignerWindow : Window
 
     public override void Draw()
     {
+        TrackDesign();
+        HandleShortcuts();
         DrawLibrary();
         DrawToolbar();
         ImGui.Separator();
@@ -200,9 +211,83 @@ internal sealed class DesignerWindow : Window
             }
         }
 
-        // Saved once a slider or drag is released, not on every frame of it.
+        // An undo step, and saving, once a slider or drag is released, not on every frame of it.
+        if (pendingCommit && !ImGui.IsAnyItemActive() && !dragging) {
+            Commit();
+        }
+
         if (unsaved && !ImGui.IsAnyItemActive()) {
             SaveNow();
+        }
+    }
+
+    /// <summary>Starts a fresh history when the design was replaced (opened, new, another gauge).</summary>
+    private void TrackDesign()
+    {
+        if (ReferenceEquals(tracked, Design)) {
+            return;
+        }
+
+        history.Clear();
+        tracked = Design;
+        committed = Design.Clone();
+        pendingCommit = false;
+    }
+
+    private void Commit()
+    {
+        if (committed != null) {
+            history.Record(committed);
+        }
+
+        committed = Design.Clone();
+        pendingCommit = false;
+    }
+
+    private void Undo() => Step(undo: true);
+
+    private void Redo() => Step(undo: false);
+
+    private void Step(bool undo)
+    {
+        if (pendingCommit) {
+            Commit();
+        }
+
+        var current = Design.Clone();
+        if ((undo ? history.Undo(current) : history.Redo(current)) is not { } state) {
+            return;
+        }
+
+        Gauge.Config.Design = state.Clone();
+        tracked = Gauge.Config.Design;
+        committed = state;
+        selected = Math.Min(selected, Design.Layers.Count - 1);
+        renaming = -1;
+        unsaved = true;
+        libraryDirty = true;
+        status = undo ? "Undone." : "Redone.";
+    }
+
+    /// <summary>Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes, while the designer has focus and no text is being typed.</summary>
+    private void HandleShortcuts()
+    {
+        var io = ImGui.GetIO();
+        if (!io.KeyCtrl || io.WantTextInput || ImGui.IsAnyItemActive() ||
+            !ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows)) {
+            return;
+        }
+
+        if (ImGui.IsKeyPressed(ImGuiKey.Z, false)) {
+            if (io.KeyShift) {
+                Redo();
+            }
+            else {
+                Undo();
+            }
+        }
+        else if (ImGui.IsKeyPressed(ImGuiKey.Y, false)) {
+            Redo();
         }
     }
 
@@ -474,6 +559,28 @@ internal sealed class DesignerWindow : Window
     private void DrawToolbar()
     {
         var config = Gauge.Config;
+        using (ImRaii.Disabled(history.UndoCount == 0 && !pendingCommit)) {
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Undo, $"Undo ({history.UndoCount + (pendingCommit ? 1 : 0)})")) {
+                Undo();
+            }
+        }
+
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) {
+            ImGui.SetTooltip($"Ctrl+Z. Up to the last {MaxUndo} changes; opening another design starts afresh.");
+        }
+
+        ImGui.SameLine();
+        using (ImRaii.Disabled(history.RedoCount == 0)) {
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Redo, $"Redo ({history.RedoCount})")) {
+                Redo();
+            }
+        }
+
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) {
+            ImGui.SetTooltip("Ctrl+Y or Ctrl+Shift+Z.");
+        }
+
+        ImGui.SameLine();
         ImGui.TextUnformatted($"{Gauge.Name} design");
         ImGui.SameLine();
         if (ImGui.Checkbox("Use it for the live gauge", ref config.UseDesign)) {
@@ -535,7 +642,14 @@ internal sealed class DesignerWindow : Window
         ImGui.SameLine();
         if (ImGui.Button("Paste design")) {
             if (GaugeDesign.FromJson(ImGui.GetClipboardText()) is { } pasted) {
+                if (pendingCommit) {
+                    Commit();
+                }
+
+                history.Record(committed ?? Design.Clone());
                 config.Design = pasted;
+                tracked = pasted;
+                committed = pasted.Clone();
                 selected = -1;
                 status = $"Pasted \"{pasted.Name}\" ({pasted.Layers.Count} layers).";
                 Changed();
@@ -576,6 +690,23 @@ internal sealed class DesignerWindow : Window
             using var id = ImRaii.PushId(i);
             if (ImGui.Checkbox("##visible", ref layer.Visible)) {
                 Changed();
+            }
+
+            if (ImGui.IsItemHovered()) {
+                ImGui.SetTooltip("Shown");
+            }
+
+            ImGui.SameLine();
+            var lockColour = layer.Locked ? new Vector4(1f, 0.8f, 0.3f, 1f) : (Vector4?)null;
+            if (ImGuiComponents.IconButton(layer.Locked ? FontAwesomeIcon.Lock : FontAwesomeIcon.LockOpen, lockColour)) {
+                layer.Locked = !layer.Locked;
+                Changed();
+            }
+
+            if (ImGui.IsItemHovered()) {
+                ImGui.SetTooltip(layer.Locked
+                    ? "Locked: can't be picked or moved on the canvas, so the layers under it can. Click to unlock."
+                    : "Lock it: it can't be picked or moved on the canvas.");
             }
 
             ImGui.SameLine();
@@ -677,7 +808,7 @@ internal sealed class DesignerWindow : Window
         DesignRenderer.Draw(drawList, Design, origin, zoom, state, gauges.Textures, gauges.Text, ImGui.GetTime(), showAll);
         if (Selected is { } layer && DesignRenderer.LayerQuad(layer, gauges.Textures) is { } quad) {
             var q = quad.Transform(origin, zoom);
-            drawList.AddQuad(q.TL, q.TR, q.BR, q.BL, 0xFF40D0FFu, 1.5f);
+            drawList.AddQuad(q.TL, q.TR, q.BR, q.BL, layer.Locked ? 0xA0A0A0A0u : 0xFF40D0FFu, 1.5f);
         }
 
         drawList.PopClipRect();
@@ -716,7 +847,7 @@ internal sealed class DesignerWindow : Window
             zoom = Math.Clamp(zoom * (ImGui.GetIO().MouseWheel > 0 ? 1.1f : 1f / 1.1f), 0.25f, 6f);
         }
 
-        if (hovered && Selected is { } nudged) {
+        if (hovered && Selected is { Locked: false } nudged) {
             var step = ImGui.GetIO().KeyShift ? 10f : 1f;
             var move = Vector2.Zero;
             move.X += ImGui.IsKeyPressed(ImGuiKey.RightArrow) ? step : 0f;
@@ -759,6 +890,11 @@ internal sealed class DesignerWindow : Window
         }
 
         Widgets.SectionHeader("Place");
+        changed |= ImGui.Checkbox("Locked", ref layer.Locked);
+        Widgets.HelpMarker("A locked layer can't be picked or moved on the canvas (clicks go to the layers under it), " +
+                           "and its place can't be changed here until it is unlocked.");
+        // Released right after the place settings, so the rest stays editable on a locked layer.
+        var locked = ImRaii.Disabled(layer.Locked);
         changed |= ImGui.DragFloat2("Position", ref layer.Position, 0.5f, -5000f, 5000f, "%.1f");
         changed |= ImGui.SliderFloat("Scale", ref layer.Scale, DesignLayer.MinScale, 4f, "%.2fx");
         if (layer.Kind == LayerKind.Part) {
@@ -771,6 +907,8 @@ internal sealed class DesignerWindow : Window
             changed |= Widgets.EnumCombo("Shows", ref layer.Text, TextSources);
             changed |= ImGui.SliderFloat("Text height", ref layer.TextSize, 6f, 80f, "%.0f");
         }
+
+        locked.Dispose();
 
         Widgets.SectionHeader("When");
         changed |= Widgets.EnumCombo("Show when", ref layer.ShowWhen, Conditions);
@@ -830,6 +968,7 @@ internal sealed class DesignerWindow : Window
         Design.Sanitize();
         unsaved = true;
         libraryDirty = true;
+        pendingCommit = true;
     }
 }
 #endif

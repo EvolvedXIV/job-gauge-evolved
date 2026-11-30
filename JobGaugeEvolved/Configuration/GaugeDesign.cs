@@ -121,6 +121,9 @@ public sealed class DesignLayer
     public LayerKind Kind = LayerKind.Part;
     public bool Visible = true;
 
+    /// <summary>In the designer: can't be picked or moved on the canvas, so layers under it can be.</summary>
+    public bool Locked;
+
     /// <summary>The ULD file and the part in it ("list.index" in the texture explorer).</summary>
     public string Uld = string.Empty;
     public uint List;
