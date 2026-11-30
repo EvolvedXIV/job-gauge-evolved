@@ -26,6 +26,12 @@ jobs:
       - name: Test
         run: dotnet test JobGaugeEvolved.Tests -c Release
 
+      # The testing tools (#if TESTING) must keep compiling too. Built last, so the stable zip is uploaded below.
+      - name: Build the testing flavour
+        run: |
+          dotnet build JobGaugeEvolved.sln -c Release -p:TestingBuild=true
+          dotnet build JobGaugeEvolved.sln -c Release
+
       - uses: actions/upload-artifact@v4
         with:
           name: JobGaugeEvolved
