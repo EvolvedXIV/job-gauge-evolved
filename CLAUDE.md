@@ -25,5 +25,10 @@ The overlay is drawn above the game's UI; every frame `Native/WindowOcclusion` r
 in a depth layer above the job's own gauge. `GaugeManager` then draws the gauge once per uncovered piece
 (`Rendering/RectCut`), clipped to it. `/jge debug` lists every framed window and the rules' verdict on it.
 
+Testing builds (`-p:TestingBuild=true`, the Release workflow's *testing* channel) define `TESTING`; testing tools such
+as the texture explorer (`Windows/TextureExplorerWindow.cs`, `/jge textures`) live inside `#if TESTING` and are left
+out of stable builds. Game UI textures are read at runtime from the player's install (`TextureProvider.GetFromGame`,
+parts from the addon's ULD via Lumina's `UldFile`); never commit or publish extracted game art.
+
 A new job gauge implements `Gauges/IJobGauge.cs`, gets a config field in `PluginConfiguration` and is added to the
 list in `GaugeManager`.

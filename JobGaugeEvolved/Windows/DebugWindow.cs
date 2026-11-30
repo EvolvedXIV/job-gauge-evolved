@@ -11,9 +11,11 @@ namespace JobGaugeEvolved.Windows;
 internal sealed class DebugWindow : Window
 {
     private readonly GaugeManager gauges;
+    private readonly Plugin plugin;
 
     public DebugWindow(Plugin plugin) : base("Job Gauge Evolved debug###JobGaugeEvolvedDebug")
     {
+        this.plugin = plugin;
         gauges = plugin.Gauges;
         Size = new Vector2(720, 420);
         SizeCondition = ImGuiCond.FirstUseEver;
@@ -27,6 +29,12 @@ internal sealed class DebugWindow : Window
         }
 
         ImGui.TextUnformatted($"{gauge.Name} gauge");
+#if TESTING
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Game textures (testing build)")) {
+            plugin.OpenTextures();
+        }
+#endif
         ImGui.Separator();
         gauge.DrawDebug();
 

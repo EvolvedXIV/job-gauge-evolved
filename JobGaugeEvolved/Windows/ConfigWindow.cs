@@ -32,7 +32,7 @@ internal sealed class ConfigWindow : Window
     private readonly GaugeManager gauges;
     private bool unsaved;
 
-    public ConfigWindow(Plugin plugin) : base("Job Gauge Evolved###JobGaugeEvolvedConfig")
+    public ConfigWindow(Plugin plugin) : base((Plugin.IsTestingBuild ? "Job Gauge Evolved (testing build)" : "Job Gauge Evolved") + "###JobGaugeEvolvedConfig")
     {
         config = plugin.Configuration;
         gauges = plugin.Gauges;

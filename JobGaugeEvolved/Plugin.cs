@@ -10,13 +10,29 @@ namespace JobGaugeEvolved;
 public sealed class Plugin : IDalamudPlugin
 {
     private const string Command = "/jge";
+#if TESTING
+    private const string Arguments = "config|debug|textures";
+
+    /// <summary>Whether this is a testing build, with the testing tools compiled in.</summary>
+    internal const bool IsTestingBuild = true;
+#else
+    private const string Arguments = "config|debug";
+    internal const bool IsTestingBuild = false;
+#endif
 
     private readonly WindowSystem windowSystem = new("JobGaugeEvolved");
     private readonly ConfigWindow configWindow;
     private readonly DebugWindow debugWindow;
+#if TESTING
+    private readonly TextureExplorerWindow textureWindow;
+#endif
 
     internal PluginConfiguration Configuration { get; }
     internal GaugeManager Gauges { get; }
+
+#if TESTING
+    internal void OpenTextures() => textureWindow.IsOpen = true;
+#endif
 
     public Plugin(IDalamudPluginInterface pluginInterface)
     {
@@ -29,6 +45,10 @@ public sealed class Plugin : IDalamudPlugin
         debugWindow = new DebugWindow(this);
         windowSystem.AddWindow(configWindow);
         windowSystem.AddWindow(debugWindow);
+#if TESTING
+        textureWindow = new TextureExplorerWindow(this);
+        windowSystem.AddWindow(textureWindow);
+#endif
 
         // The gauges subscribed to Draw first, so these windows are drawn on top of them.
         pluginInterface.UiBuilder.Draw += windowSystem.Draw;
@@ -37,7 +57,11 @@ public sealed class Plugin : IDalamudPlugin
 
         Service.CommandManager.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Open the Job Gauge Evolved settings. \"/jge debug\" shows live gauge values.",
+            HelpMessage = "Open the Job Gauge Evolved settings. \"/jge debug\" shows live gauge values." +
+#if TESTING
+                          " \"/jge textures\" (testing build) shows the game's gauge textures and their parts." +
+#endif
+                          string.Empty,
         });
     }
 
@@ -66,8 +90,14 @@ public sealed class Plugin : IDalamudPlugin
                 debugWindow.Toggle();
                 break;
 
+#if TESTING
+            case "textures":
+                textureWindow.Toggle();
+                break;
+#endif
+
             default:
-                Service.ChatGui.Print($"Unknown argument. Usage: {Command} [config|debug]", "Job Gauge Evolved");
+                Service.ChatGui.Print($"Unknown argument. Usage: {Command} [{Arguments}]", "Job Gauge Evolved");
                 break;
         }
     }

@@ -1,11 +1,19 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
     <PropertyGroup>
-        <Version>0.3.1.0</Version>
+        <Version>0.3.2.0</Version>
         <Description>Improved, customisable job gauges.</Description>
         <PackageProjectUrl>https://github.com/EvolvedXIV/job-gauge-evolved</PackageProjectUrl>
         <IsPackable>false</IsPackable>
         <!-- Lets the Windows-targeted project build on Linux/macOS (CI, XIVLauncher.Core users). -->
         <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    </PropertyGroup>
+
+    <!--
+      Testing builds (dotnet build -p:TestingBuild=true, done by the Release workflow's "testing" channel) define
+      TESTING, which compiles in the testing tools (/jge textures). Stable builds leave them out entirely.
+    -->
+    <PropertyGroup Condition="'$(TestingBuild)' == 'true'">
+        <DefineConstants>$(DefineConstants);TESTING</DefineConstants>
     </PropertyGroup>
 
     <ItemGroup>
