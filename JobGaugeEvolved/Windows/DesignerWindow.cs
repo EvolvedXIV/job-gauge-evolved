@@ -1,0 +1,508 @@
+#if TESTING
+using System;
+using System.Linq;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility;
+using Dalamud.Interface.Utility.Raii;
+using Dalamud.Interface.Windowing;
+using JobGaugeEvolved.Configuration;
+using JobGaugeEvolved.Gauges;
+using JobGaugeEvolved.Rendering;
+
+namespace JobGaugeEvolved.Windows;
+
+/// <summary>
+/// Testing builds only (<c>/jge design</c>): compose a gauge from game texture parts. Layers are added from the
+/// texture explorer, placed by dragging, stacked front to back, recoloured and tied to the gauge's state. The design
+/// is saved in the settings and can be copied as text, to become a built-in look.
+/// </summary>
+internal sealed class DesignerWindow : Window
+{
+    private static readonly uint[] Backgrounds = [0xFF1A1A1Au, 0xFF606060u, 0xFFD8D8D8u, 0x00000000u];
+    private static readonly string[] BackgroundNames = ["Dark", "Grey", "Light", "None (see the game)"];
+
+    private static readonly (LayerCondition, string)[] Conditions =
+    [
+        (LayerCondition.Always, "Always"),
+        (LayerCondition.LeftLit, "Left blade lit"),
+        (LayerCondition.RightLit, "Right blade lit"),
+        (LayerCondition.CentreLit, "Centre lit"),
+        (LayerCondition.AnyLit, "Anything lit"),
+        (LayerCondition.LeftNotLit, "Left blade not lit"),
+        (LayerCondition.RightNotLit, "Right blade not lit"),
+        (LayerCondition.CentreNotLit, "Centre not lit"),
+        (LayerCondition.Reawakened, "Reawakened"),
+        (LayerCondition.NotReawakened, "Not Reawakened"),
+        (LayerCondition.TributeSlot, "Tribute N exists at your level"),
+        (LayerCondition.TributeLit, "Tribute N lit"),
+        (LayerCondition.CoilSlot, "Coil N exists at your level"),
+        (LayerCondition.CoilLit, "Coil N held"),
+    ];
+
+    private static readonly (ColourSource, string)[] ColourSources =
+    [
+        (ColourSource.Custom, "Its own colour"),
+        (ColourSource.LeftBlade, "Left blade's colour now"),
+        (ColourSource.RightBlade, "Right blade's colour now"),
+        (ColourSource.Centre, "Centre (flank/rear)"),
+        (ColourSource.Liquid, "Liquid"),
+        (ColourSource.Tributes, "Tributes"),
+        (ColourSource.Coils, "Coils"),
+    ];
+
+    private static readonly (RecolorMode, string)[] RecolorModes =
+    [
+        (RecolorMode.None, "Multiply (as is)"),
+        (RecolorMode.Colourise, "Colourise"),
+        (RecolorMode.HueShift, "Hue shift"),
+    ];
+
+    private static readonly (FillSource, string)[] FillSources =
+    [
+        (FillSource.None, "No"),
+        (FillSource.SerpentOffering, "Serpent Offering (fills from the bottom)"),
+    ];
+
+    private static readonly (PulseSource, string)[] PulseSources =
+    [
+        (PulseSource.None, "No"),
+        (PulseSource.BladeGlow, "Blade and stone glow"),
+        (PulseSource.CentreGlow, "Centre glow"),
+    ];
+
+    private static readonly (TextSource, string)[] TextSources =
+    [
+        (TextSource.SerpentOffering, "Serpent Offering value"),
+        (TextSource.ReawakenTimer, "Reawaken timer"),
+    ];
+
+    private readonly Plugin plugin;
+    private readonly GaugeManager gauges;
+
+    private int selected = -1;
+    private int previewState = -1;   // -1: the game now; -2: cycle through all; otherwise that made-up state
+    private bool showAll;
+    private float zoom = 1.5f;
+    private Vector2 pan;
+    private int background;
+    private bool dragging;
+    private string? status;
+    private bool unsaved;
+
+    public DesignerWindow(Plugin plugin) : base("Gauge designer (testing build)###JobGaugeEvolvedDesigner")
+    {
+        this.plugin = plugin;
+        gauges = plugin.Gauges;
+        Size = new Vector2(1250, 780);
+        SizeCondition = ImGuiCond.FirstUseEver;
+    }
+
+    private IJobGauge Gauge => gauges.Current ?? gauges.Gauges[0];
+
+    private GaugeDesign Design => Gauge.Config.Design;
+
+    /// <summary>Adds a game texture part as the new front layer, and selects it.</summary>
+    public void AddPart(string uld, UldPart part)
+    {
+        var layer = new DesignLayer
+        {
+            Name = $"{System.IO.Path.GetFileNameWithoutExtension(uld)} {part.Label}",
+            Uld = uld,
+            List = part.ListId,
+            Part = part.Index,
+        };
+
+        // New layers land in the middle of what is already there.
+        if (Design.Layers.Count > 0) {
+            var box = DesignRenderer.Bounds(Design, gauges.Textures);
+            layer.Position = new Vector2(box.X + box.W / 2f, box.Y + box.H / 2f);
+        }
+
+        Design.Layers.Add(layer);
+        selected = Design.Layers.Count - 1;
+        IsOpen = true;
+        Changed();
+    }
+
+    /// <summary>Points the selected layer at another part, keeping everything else.</summary>
+    public bool ReplacePart(string uld, UldPart part)
+    {
+        if (Selected is not { Kind: LayerKind.Part } layer) {
+            return false;
+        }
+
+        layer.Uld = uld;
+        layer.List = part.ListId;
+        layer.Part = part.Index;
+        Changed();
+        return true;
+    }
+
+    public bool HasSelection => Selected is { Kind: LayerKind.Part };
+
+    private DesignLayer? Selected => selected >= 0 && selected < Design.Layers.Count ? Design.Layers[selected] : null;
+
+    public override void Draw()
+    {
+        DrawToolbar();
+        ImGui.Separator();
+
+        var scale = ImGuiHelpers.GlobalScale;
+        using (var list = ImRaii.Child("##layers", new Vector2(250 * scale, 0), true)) {
+            if (list) {
+                DrawLayerList();
+            }
+        }
+
+        ImGui.SameLine();
+        using (var canvas = ImRaii.Child("##canvas", new Vector2(-360 * scale, 0), true,
+                   ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse)) {
+            if (canvas) {
+                DrawCanvas();
+            }
+        }
+
+        ImGui.SameLine();
+        using (var props = ImRaii.Child("##properties", Vector2.Zero, true)) {
+            if (props) {
+                DrawProperties();
+            }
+        }
+
+        // Saved once a slider or drag is released, not on every frame of it.
+        if (unsaved && !ImGui.IsAnyItemActive()) {
+            SaveNow();
+        }
+    }
+
+    public override void OnClose() => SaveNow();
+
+    private void SaveNow()
+    {
+        if (unsaved) {
+            plugin.Configuration.Save();
+            unsaved = false;
+        }
+    }
+
+    private void DrawToolbar()
+    {
+        var config = Gauge.Config;
+        ImGui.TextUnformatted($"{Gauge.Name} design");
+        ImGui.SameLine();
+        if (ImGui.Checkbox("Use it for the live gauge", ref config.UseDesign)) {
+            gauges.RequestRead();
+            Changed();
+        }
+
+        Widgets.HelpMarker("Draws this design in place of the gauge's own art, in game, at the gauge's position and " +
+                           "size. The cross on the canvas is the point placed there.");
+
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(260 * ImGuiHelpers.GlobalScale);
+        var states = Gauge.PreviewStates;
+        var current = previewState switch
+        {
+            -1 => "The game now",
+            -2 => "Cycle through all states",
+            _ => states[Math.Clamp(previewState, 0, states.Count - 1)],
+        };
+        using (var combo = ImRaii.Combo("Show", current)) {
+            if (combo) {
+                if (ImGui.Selectable("The game now", previewState == -1)) {
+                    previewState = -1;
+                }
+
+                if (ImGui.Selectable("Cycle through all states", previewState == -2)) {
+                    previewState = -2;
+                }
+
+                for (var i = 0; i < states.Count; i++) {
+                    if (ImGui.Selectable(states[i], previewState == i)) {
+                        previewState = i;
+                    }
+                }
+            }
+        }
+
+        ImGui.SameLine();
+        ImGui.Checkbox("Show every layer", ref showAll);
+        Widgets.HelpMarker("Ignores each layer's \"Show when\", to place layers that are only shown in some states.");
+
+        ImGui.SetNextItemWidth(140 * ImGuiHelpers.GlobalScale);
+        ImGui.SliderFloat("Zoom", ref zoom, 0.25f, 6f, "%.2fx");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Centre view")) {
+            pan = Vector2.Zero;
+        }
+
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(150 * ImGuiHelpers.GlobalScale);
+        ImGui.Combo("Background", ref background, BackgroundNames, BackgroundNames.Length);
+
+        ImGui.SameLine();
+        if (ImGui.Button("Copy design")) {
+            ImGui.SetClipboardText(Design.ToJson());
+            status = "Design copied: paste it into a message.";
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Paste design")) {
+            if (GaugeDesign.FromJson(ImGui.GetClipboardText()) is { } pasted) {
+                config.Design = pasted;
+                selected = -1;
+                status = $"Pasted \"{pasted.Name}\" ({pasted.Layers.Count} layers).";
+                Changed();
+            }
+            else {
+                status = "The clipboard does not hold a design.";
+            }
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Open texture explorer")) {
+            plugin.OpenTextures();
+        }
+
+        if (status is not null) {
+            ImGui.SameLine();
+            ImGui.TextDisabled(status);
+        }
+    }
+
+    private void DrawLayerList()
+    {
+        var layers = Design.Layers;
+        ImGui.TextUnformatted("Layers (front at the top)");
+        if (ImGui.SmallButton("Add text")) {
+            layers.Add(new DesignLayer { Name = "Value", Kind = LayerKind.Text });
+            selected = layers.Count - 1;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        ImGui.TextDisabled("parts: Add in the explorer");
+        ImGui.Separator();
+
+        for (var i = layers.Count - 1; i >= 0; i--) {
+            var layer = layers[i];
+            using var id = ImRaii.PushId(i);
+            if (ImGui.Checkbox("##visible", ref layer.Visible)) {
+                Changed();
+            }
+
+            ImGui.SameLine();
+            var label = layer.Kind == LayerKind.Text ? $"{layer.Name}  (text)" : $"{layer.Name}  ({layer.PartLabel()})";
+            if (ImGui.Selectable(label, i == selected)) {
+                selected = i;
+            }
+        }
+
+        if (Selected is null) {
+            return;
+        }
+
+        ImGui.Separator();
+        if (ImGui.Button("Forward") && selected < layers.Count - 1) {
+            (layers[selected], layers[selected + 1]) = (layers[selected + 1], layers[selected]);
+            selected++;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Back") && selected > 0) {
+            (layers[selected], layers[selected - 1]) = (layers[selected - 1], layers[selected]);
+            selected--;
+            Changed();
+        }
+
+        if (ImGui.Button("To front")) {
+            var layer = layers[selected];
+            layers.RemoveAt(selected);
+            layers.Add(layer);
+            selected = layers.Count - 1;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("To back")) {
+            var layer = layers[selected];
+            layers.RemoveAt(selected);
+            layers.Insert(0, layer);
+            selected = 0;
+            Changed();
+        }
+
+        if (ImGui.Button("Duplicate")) {
+            var copy = layers[selected].Clone();
+            copy.Name += " copy";
+            copy.Position += new Vector2(8, 8);
+            layers.Insert(selected + 1, copy);
+            selected++;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Delete")) {
+            layers.RemoveAt(selected);
+            selected = Math.Min(selected, layers.Count - 1);
+            Changed();
+        }
+    }
+
+    private void DrawCanvas()
+    {
+        var drawList = ImGui.GetWindowDrawList();
+        var min = ImGui.GetCursorScreenPos();
+        var size = Vector2.Max(ImGui.GetContentRegionAvail(), new Vector2(50, 50));
+        var max = min + size;
+        if (Backgrounds[background] != 0) {
+            drawList.AddRectFilled(min, max, Backgrounds[background]);
+        }
+
+        var origin = min + size / 2f + pan;
+        drawList.AddLine(origin - new Vector2(10, 0), origin + new Vector2(10, 0), 0x80FFFFFFu);
+        drawList.AddLine(origin - new Vector2(0, 10), origin + new Vector2(0, 10), 0x80FFFFFFu);
+
+        var state = Gauge.DesignState(previewState switch
+        {
+            -1 => null,
+            -2 => (int)(ImGui.GetTime() / 2.0) % Math.Max(1, Gauge.PreviewStates.Count),
+            _ => previewState,
+        });
+
+        drawList.PushClipRect(min, max, true);
+        DesignRenderer.Draw(drawList, Design, origin, zoom, state, gauges.Textures, gauges.Text, ImGui.GetTime(), showAll);
+        if (Selected is { } layer && DesignRenderer.LayerQuad(layer, gauges.Textures) is { } quad) {
+            var q = quad.Transform(origin, zoom);
+            drawList.AddQuad(q.TL, q.TR, q.BR, q.BL, 0xFF40D0FFu, 1.5f);
+        }
+
+        drawList.PopClipRect();
+
+        // Interaction: click to select, drag to move, right or middle drag to pan, arrow keys to nudge.
+        ImGui.InvisibleButton("##canvas-hit", size,
+            ImGuiButtonFlags.MouseButtonLeft | ImGuiButtonFlags.MouseButtonRight | ImGuiButtonFlags.MouseButtonMiddle);
+        var hovered = ImGui.IsItemHovered();
+        var units = (ImGui.GetMousePos() - origin) / zoom;
+        if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left)) {
+            var hit = DesignRenderer.HitTest(Design, gauges.Textures, units);
+            if (hit >= 0) {
+                selected = hit;
+            }
+
+            dragging = hit >= 0;
+        }
+
+        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left)) {
+            if (dragging) {
+                Changed();
+            }
+
+            dragging = false;
+        }
+
+        if (dragging && Selected is { } moving && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 0f)) {
+            moving.Position += ImGui.GetIO().MouseDelta / zoom;
+        }
+
+        if (ImGui.IsItemActive() && (ImGui.IsMouseDragging(ImGuiMouseButton.Right, 0f) || ImGui.IsMouseDragging(ImGuiMouseButton.Middle, 0f))) {
+            pan += ImGui.GetIO().MouseDelta;
+        }
+
+        if (hovered && ImGui.GetIO().MouseWheel != 0f) {
+            zoom = Math.Clamp(zoom * (ImGui.GetIO().MouseWheel > 0 ? 1.1f : 1f / 1.1f), 0.25f, 6f);
+        }
+
+        if (hovered && Selected is { } nudged) {
+            var step = ImGui.GetIO().KeyShift ? 10f : 1f;
+            var move = Vector2.Zero;
+            move.X += ImGui.IsKeyPressed(ImGuiKey.RightArrow) ? step : 0f;
+            move.X -= ImGui.IsKeyPressed(ImGuiKey.LeftArrow) ? step : 0f;
+            move.Y += ImGui.IsKeyPressed(ImGuiKey.DownArrow) ? step : 0f;
+            move.Y -= ImGui.IsKeyPressed(ImGuiKey.UpArrow) ? step : 0f;
+            if (move != Vector2.Zero) {
+                nudged.Position += move;
+                Changed();
+            }
+        }
+
+        ImGui.SetCursorScreenPos(min + new Vector2(6, 4));
+        ImGui.TextDisabled($"({units.X:0}, {units.Y:0})  drag: move  right-drag: pan  wheel: zoom  arrows: nudge (Shift ×10)");
+    }
+
+    private void DrawProperties()
+    {
+        if (Selected is not { } layer) {
+            ImGui.TextWrapped("Select a layer in the list or on the canvas. Add parts with \"Add to design\" in the " +
+                              "texture explorer.");
+            return;
+        }
+
+        var changed = false;
+        ImGui.SetNextItemWidth(-1);
+        changed |= ImGui.InputText("##name", ref layer.Name, 80);
+
+        if (layer.Kind == LayerKind.Part) {
+            ImGui.TextDisabled($"{layer.Uld}  part {layer.PartLabel()}");
+            changed |= ImGui.Checkbox("High resolution", ref layer.HiRes);
+        }
+
+        Widgets.SectionHeader("Place");
+        changed |= ImGui.DragFloat2("Position", ref layer.Position, 0.5f, -5000f, 5000f, "%.1f");
+        changed |= ImGui.SliderFloat("Scale", ref layer.Scale, DesignLayer.MinScale, 4f, "%.2fx");
+        if (layer.Kind == LayerKind.Part) {
+            changed |= ImGui.SliderFloat("Rotation", ref layer.Rotation, -180f, 180f, "%.0f°");
+            changed |= ImGui.Checkbox("Flip left-right", ref layer.FlipX);
+            ImGui.SameLine();
+            changed |= ImGui.Checkbox("Flip up-down", ref layer.FlipY);
+        }
+        else {
+            changed |= Widgets.EnumCombo("Shows", ref layer.Text, TextSources);
+            changed |= ImGui.SliderFloat("Text height", ref layer.TextSize, 6f, 80f, "%.0f");
+        }
+
+        Widgets.SectionHeader("When");
+        changed |= Widgets.EnumCombo("Show when", ref layer.ShowWhen, Conditions);
+        if (layer.ShowWhen is LayerCondition.TributeSlot or LayerCondition.TributeLit or LayerCondition.CoilSlot or LayerCondition.CoilLit) {
+            changed |= ImGui.SliderInt("N", ref layer.Index, 1, 5);
+        }
+
+        if (layer.Kind == LayerKind.Part) {
+            changed |= Widgets.EnumCombo("Fill level", ref layer.Fill, FillSources);
+            changed |= Widgets.EnumCombo("Pulse with", ref layer.Pulse, PulseSources);
+
+            Widgets.SectionHeader("Look");
+            changed |= ImGui.SliderFloat("Opacity", ref layer.Opacity, 0f, 1f, "%.2f");
+            changed |= ImGui.SliderFloat("Intensity", ref layer.Intensity, 0f, DesignLayer.MaxIntensity, "%.2f");
+            Widgets.HelpMarker("Above 1 the layer is drawn again on top of itself: brighter glows, especially additive.");
+            changed |= ImGui.Checkbox("Additive", ref layer.Additive);
+
+            changed |= Widgets.EnumCombo("Colour mode", ref layer.Recolor, RecolorModes);
+            Widgets.HelpMarker("Multiply only keeps colour the texture already has (a teal glow can't turn red).\n" +
+                               "Colourise turns it into brightness first, so any colour works.\n" +
+                               "Hue shift turns the texture's hues to the colour's hue, keeping its own variation.");
+            changed |= Widgets.EnumCombo("Colour", ref layer.Colour, ColourSources);
+            if (layer.Colour == ColourSource.Custom) {
+                changed |= ImGui.ColorEdit4("Its colour", ref layer.CustomColour, ImGuiColorEditFlags.AlphaBar);
+            }
+
+            if (layer.Recolor == RecolorMode.HueShift) {
+                changed |= ImGui.SliderFloat("Saturation", ref layer.Saturation, 0f, 2f, "%.2fx");
+                changed |= ImGui.SliderFloat("Brightness", ref layer.Brightness, 0f, 2f, "%.2fx");
+            }
+        }
+
+        if (changed) {
+            Changed();
+        }
+    }
+
+    private void Changed()
+    {
+        Design.Sanitize();
+        unsaved = true;
+    }
+}
+#endif

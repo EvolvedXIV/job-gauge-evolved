@@ -30,6 +30,8 @@ internal readonly struct GaugeCanvas
         resolution = atlas.Layout.PickScale(scale);
     }
 
+    public ImDrawListPtr DrawList => drawList;
+
     public Vector2 Origin { get; }
     public float Scale { get; }
     public ArtLayout Layout => atlas.Layout;

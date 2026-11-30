@@ -23,6 +23,7 @@ internal sealed class TextureExplorerWindow : Window
     private static readonly string[] BackgroundNames = ["Dark", "Grey", "Light"];
 
     private readonly GaugeManager gauges;
+    private readonly Plugin plugin;
 
     private string path = string.Empty;
     private string loadedPath = string.Empty;
@@ -42,9 +43,16 @@ internal sealed class TextureExplorerWindow : Window
     private float previewZoom = 2f;
     private Vector4 tint = Vector4.One;
     private bool additive;
+    private RecolorMode recolor = RecolorMode.None;
+    private float saturation = 1f;
+    private float brightness = 1f;
+    private float intensity = 1f;
+
+    private static readonly string[] RecolorNames = ["Multiply (as is)", "Colourise", "Hue shift"];
 
     public TextureExplorerWindow(Plugin plugin) : base("Game textures (testing build)###JobGaugeEvolvedTextures")
     {
+        this.plugin = plugin;
         gauges = plugin.Gauges;
         Size = new Vector2(1100, 760);
         SizeCondition = ImGuiCond.FirstUseEver;
@@ -223,11 +231,44 @@ internal sealed class TextureExplorerWindow : Window
             ImGui.SameLine();
             ImGui.TextDisabled("to paste into a message");
 
+            if (loadedPath.EndsWith(".uld", StringComparison.OrdinalIgnoreCase)) {
+                if (ImGui.Button("Add to design")) {
+                    plugin.Designer.AddPart(loadedPath, part);
+                }
+
+                ImGui.SameLine();
+                using (ImRaii.Disabled(!plugin.Designer.HasSelection)) {
+                    if (ImGui.Button("Replace the designer's selected layer")) {
+                        plugin.Designer.ReplacePart(loadedPath, part);
+                    }
+                }
+            }
+
             ImGui.SetNextItemWidth(160f * ImGuiHelpersScale());
             ImGui.SliderFloat("Preview zoom", ref previewZoom, 0.5f, 8f, "%.1fx");
-            ImGui.ColorEdit4("Tint (multiplied)", ref tint, ImGuiColorEditFlags.NoInputs);
+            var mode = (int)recolor;
+            ImGui.SetNextItemWidth(160f * ImGuiHelpersScale());
+            if (ImGui.Combo("Colour mode", ref mode, RecolorNames, RecolorNames.Length)) {
+                recolor = (RecolorMode)mode;
+            }
+
+            Widgets.HelpMarker("Multiply only keeps colour the texture already has (a teal glow can't turn red).\n" +
+                               "Colourise turns it into brightness first, so any colour works.\n" +
+                               "Hue shift turns its hues to the colour's hue, keeping its own variation.\n" +
+                               "The first frames after a change show nothing while the copy is made.");
+            ImGui.ColorEdit4(recolor == RecolorMode.HueShift ? "Target colour" : "Tint (multiplied)", ref tint,
+                ImGuiColorEditFlags.NoInputs);
             ImGui.SameLine();
             ImGui.Checkbox("Additive", ref additive);
+            if (recolor == RecolorMode.HueShift) {
+                ImGui.SetNextItemWidth(160f * ImGuiHelpersScale());
+                ImGui.SliderFloat("Saturation", ref saturation, 0f, 2f, "%.2fx");
+                ImGui.SetNextItemWidth(160f * ImGuiHelpersScale());
+                ImGui.SliderFloat("Brightness", ref brightness, 0f, 2f, "%.2fx");
+            }
+
+            ImGui.SetNextItemWidth(160f * ImGuiHelpersScale());
+            ImGui.SliderFloat("Intensity", ref intensity, 0f, 4f, "%.2f");
 
             var (min, max) = part.Rect(scale);
             var uv0 = min / size;
@@ -236,14 +277,26 @@ internal sealed class TextureExplorerWindow : Window
             var drawList = ImGui.GetWindowDrawList();
             var at = ImGui.GetCursorScreenPos();
             drawList.AddRectFilled(at, at + drawSize, Backgrounds[background]);
-            var useAdditive = additive && AdditiveBlend.Available;
-            if (useAdditive) {
-                AdditiveBlend.Begin(drawList);
-            }
 
-            drawList.AddImage(handle, at, at + drawSize, uv0, uv1, ImGui.ColorConvertFloat4ToU32(tint));
-            if (useAdditive) {
-                AdditiveBlend.End(drawList);
+            var settings = RecolorSettings.For(recolor, tint, saturation, brightness);
+            var colour = recolor == RecolorMode.HueShift ? new Vector4(1f, 1f, 1f, tint.W) : tint;
+            if (gauges.Textures.TryGetTexture(texturePath, settings, out var recoloured)) {
+                var useAdditive = additive && AdditiveBlend.Available;
+                if (useAdditive) {
+                    AdditiveBlend.Begin(drawList);
+                }
+
+                for (var pass = 0f; pass < intensity; pass += 1f) {
+                    var passColour = colour with { W = colour.W * MathF.Min(1f, intensity - pass) };
+                    drawList.AddImage(recoloured.Handle, at, at + drawSize, uv0, uv1, ImGui.ColorConvertFloat4ToU32(passColour));
+                }
+
+                if (useAdditive) {
+                    AdditiveBlend.End(drawList);
+                }
+            }
+            else {
+                drawList.AddText(at + new Vector2(6, 6), 0xFFFFFFFFu, "Recolouring…");
             }
 
             ImGui.Dummy(drawSize);

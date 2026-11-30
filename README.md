@@ -53,9 +53,21 @@ blending (adds the glow to what is behind it, like GIMP's Addition mode; turn it
 
 ### Testing builds
 
-Testing builds carry tools for trying out new gauge parts before they reach everyone. Right now that is
-`/jge textures`: it shows the game's own gauge textures with each part the game cuts from them outlined and
-numbered, read from your game install. To get them:
+Testing builds carry tools for building new gauge looks from the game's own UI textures, read from your game install
+at runtime (nothing from the game is shipped):
+
+- `/jge textures`, the texture explorer: a gauge's textures with every part the game cuts from them outlined and
+  numbered. Select a part to preview it recoloured, then **Add to design**.
+- `/jge design`, the gauge designer: stack parts into layers (front at the top), drag them into place, scale, rotate,
+  flip, and set each layer's opacity, additive blending, intensity, colour, the state it shows in (a blade lit, a
+  tribute lit, Reawakened, …), whether it fills with the Serpent Offering and which glow it pulses with. Add text
+  layers for the gauge value and the Reawaken timer. Preview any combo state, or tick **Use it for the live gauge**
+  to play with it. **Copy design** gives a line of text to send, so it can become the built-in look.
+- Colour modes, as a game texture keeps its own colours: **Multiply** keeps only colour it already has (a teal glow
+  can't turn red), **Colourise** turns it into brightness first so any colour works, and **Hue shift** turns its
+  hues to the chosen colour's hue, keeping its own variation (like GIMP's Hue-Chroma).
+
+To get them:
 
 1. `/xlsettings` → **Experimental** → tick **Get plugin testing builds**.
 2. In `/xlplugins`, find **Job Gauge Evolved** and turn on testing versions for it. A testing build is offered while
@@ -68,6 +80,7 @@ numbered, read from your game install. To get them:
 | `/jge`       | Open the settings window                                       |
 | `/jge debug` | Live gauge values next to the game's own view of the combo     |
 | `/jge textures` | Testing builds only: the game's gauge textures and their parts |
+| `/jge design` | Testing builds only: the gauge designer                         |
 
 In the settings window:
 
@@ -160,6 +173,6 @@ access token (or GitHub App token) with **Contents: Read and write** on `Evolved
 | `JobGaugeEvolved/Gauges/Viper/`  | The Viper gauge: game state, combo rules, drawing, settings          |
 | `JobGaugeEvolved/Rendering/`     | Art layout, textures, glows, tinted drawing, window cut-outs, text   |
 | `JobGaugeEvolved/Native/`        | Hiding the game's own gauges, finding the game windows that cover them |
-| `JobGaugeEvolved/Windows/`       | Settings, debug and (testing builds) texture explorer windows        |
+| `JobGaugeEvolved/Windows/`       | Settings and debug windows; testing builds: texture explorer, designer |
 | `JobGaugeEvolved/Configuration/` | Saved settings                                                       |
 | `art/`, `scripts/build_art.py`   | Gauge art sources and the scripts that render and light them         |
