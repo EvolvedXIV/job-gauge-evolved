@@ -237,8 +237,15 @@ internal sealed class TextureExplorerWindow : Window
                 }
 
                 ImGui.SameLine();
+                if (ImGui.Button("Add as animation frame")) {
+                    plugin.Designer.AddFrame(loadedPath, part);
+                }
+
+                Widgets.HelpMarker("Adds it as the next frame of the animation selected in the designer's Animations " +
+                                   "tab (a new animation if there is none).");
+
                 using (ImRaii.Disabled(!plugin.Designer.HasSelection)) {
-                    if (ImGui.Button("Replace the designer's selected layer")) {
+                    if (ImGui.Button("Replace the designer's selected layer or frame")) {
                         plugin.Designer.ReplacePart(loadedPath, part);
                     }
                 }

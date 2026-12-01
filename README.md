@@ -66,6 +66,11 @@ at runtime (nothing from the game is shipped):
   the gauge value and the Reawaken timer. Double-click a layer to rename it; lock it (padlock) so clicks on the canvas
   go to the layers under it. **Undo** and **Redo** (Ctrl+Z, Ctrl+Y) go back and forth over the last 30 changes; a
   whole drag or slider move is one change.
+- Animations (the designer's **Animations** tab): parts that replace each other in turn at a frame rate, looping.
+  Add frames with **Add as animation frame** in the explorer; reorder, duplicate or delete them, offset, scale,
+  rotate or flip each, give the animation a shared look and any frame its own. Each animation has a number (#1, #2,
+  …) and a name; **Add animation** in the Layers tab shows it as a layer with its own place, conditions, fill and
+  pulse. The previous frame can be shown faintly while paused, to line frames up.
 - Saved designs: **Save as…** names the design and saves it as a file in the plugin's settings folder
   (`designs/<Job>/<name>.json`), apart from the settings, so it survives updates and switching versions. The design
   dropdown lists them all to switch between (it asks before dropping unsaved changes); **Save** updates the open one,

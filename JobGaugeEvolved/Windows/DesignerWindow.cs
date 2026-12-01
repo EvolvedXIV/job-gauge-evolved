@@ -118,6 +118,16 @@ internal sealed class DesignerWindow : Window
     private int renaming = -1;
     private bool focusRename;
 
+    // Animations tab.
+    private bool animationsTab;
+    private bool selectAnimationsTab;
+    private int selectedAnimation = -1;
+    private int selectedFrame = -1;
+    private bool playing = true;
+    private bool onionSkin = true;
+    private Vector2 animationPan;
+    private bool frameDragging;
+
     // Saved designs (files), per gauge.
     private readonly Dictionary<string, DesignLibrary> libraries = new();
     private IReadOnlyList<string>? savedNames;
@@ -163,9 +173,39 @@ internal sealed class DesignerWindow : Window
         Changed();
     }
 
-    /// <summary>Points the selected layer at another part, keeping everything else.</summary>
+    /// <summary>
+    /// Adds a game texture part as the next frame of the selected animation (a new animation if there is none), selects
+    /// it and shows the Animations tab.
+    /// </summary>
+    public void AddFrame(string uld, UldPart part)
+    {
+        if (SelectedAnimation is not { } animation) {
+            animation = NewAnimation();
+        }
+
+        animation.Frames.Add(new AnimationFrame { Uld = uld, List = part.ListId, Part = part.Index });
+        selectedFrame = animation.Frames.Count - 1;
+        playing = false;
+        selectAnimationsTab = true;
+        IsOpen = true;
+        Changed();
+    }
+
+    /// <summary>Points the selected layer (or, in the Animations tab, the selected frame) at another part.</summary>
     public bool ReplacePart(string uld, UldPart part)
     {
+        if (animationsTab) {
+            if (SelectedFrame is not { } frame) {
+                return false;
+            }
+
+            frame.Uld = uld;
+            frame.List = part.ListId;
+            frame.Part = part.Index;
+            Changed();
+            return true;
+        }
+
         if (Selected is not { Kind: LayerKind.Part } layer) {
             return false;
         }
@@ -177,7 +217,23 @@ internal sealed class DesignerWindow : Window
         return true;
     }
 
-    public bool HasSelection => Selected is { Kind: LayerKind.Part };
+    public bool HasSelection => animationsTab ? SelectedFrame is not null : Selected is { Kind: LayerKind.Part };
+
+    private DesignAnimation? SelectedAnimation =>
+        selectedAnimation >= 0 && selectedAnimation < Design.Animations.Count ? Design.Animations[selectedAnimation] : null;
+
+    private AnimationFrame? SelectedFrame =>
+        SelectedAnimation is { } a && selectedFrame >= 0 && selectedFrame < a.Frames.Count ? a.Frames[selectedFrame] : null;
+
+    private DesignAnimation NewAnimation()
+    {
+        var id = Design.NextAnimationId();
+        var animation = new DesignAnimation { Id = id, Name = $"Animation {id}" };
+        Design.Animations.Add(animation);
+        selectedAnimation = Design.Animations.Count - 1;
+        selectedFrame = -1;
+        return animation;
+    }
 
     private DesignLayer? Selected => selected >= 0 && selected < Design.Layers.Count ? Design.Layers[selected] : null;
 
@@ -187,8 +243,37 @@ internal sealed class DesignerWindow : Window
         HandleShortcuts();
         DrawLibrary();
         DrawToolbar();
-        ImGui.Separator();
 
+        animationsTab = false;
+        using (var tabs = ImRaii.TabBar("##designer-tabs")) {
+            if (tabs) {
+                if (ImGui.BeginTabItem("Layers")) {
+                    DrawLayersTab();
+                    ImGui.EndTabItem();
+                }
+
+                var flags = selectAnimationsTab ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+                selectAnimationsTab = false;
+                if (ImGui.BeginTabItem("Animations", flags)) {
+                    animationsTab = true;
+                    DrawAnimationsTab();
+                    ImGui.EndTabItem();
+                }
+            }
+        }
+
+        // An undo step, and saving, once a slider or drag is released, not on every frame of it.
+        if (pendingCommit && !ImGui.IsAnyItemActive() && !dragging && !frameDragging) {
+            Commit();
+        }
+
+        if (unsaved && !ImGui.IsAnyItemActive()) {
+            SaveNow();
+        }
+    }
+
+    private void DrawLayersTab()
+    {
         var scale = ImGuiHelpers.GlobalScale;
         using (var list = ImRaii.Child("##layers", new Vector2(250 * scale, 0), true)) {
             if (list) {
@@ -210,15 +295,315 @@ internal sealed class DesignerWindow : Window
                 DrawProperties();
             }
         }
+    }
 
-        // An undo step, and saving, once a slider or drag is released, not on every frame of it.
-        if (pendingCommit && !ImGui.IsAnyItemActive() && !dragging) {
-            Commit();
+    private void DrawAnimationsTab()
+    {
+        var scale = ImGuiHelpers.GlobalScale;
+        using (var list = ImRaii.Child("##animations", new Vector2(250 * scale, 0), true)) {
+            if (list) {
+                DrawAnimationList();
+            }
         }
 
-        if (unsaved && !ImGui.IsAnyItemActive()) {
-            SaveNow();
+        ImGui.SameLine();
+        using (var canvas = ImRaii.Child("##animation-canvas", new Vector2(-360 * scale, 0), true,
+                   ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse)) {
+            if (canvas) {
+                DrawAnimationCanvas();
+            }
         }
+
+        ImGui.SameLine();
+        using (var props = ImRaii.Child("##animation-properties", Vector2.Zero, true)) {
+            if (props) {
+                DrawAnimationProperties();
+            }
+        }
+    }
+
+    private void DrawAnimationList()
+    {
+        var animations = Design.Animations;
+        ImGui.TextUnformatted("Animations");
+        ImGui.TextDisabled("layers show one by its #number");
+        if (ImGui.SmallButton("New animation")) {
+            NewAnimation();
+            Changed();
+        }
+
+        ImGui.Separator();
+        for (var i = 0; i < animations.Count; i++) {
+            var animation = animations[i];
+            var users = Design.Layers.Count(l => l.Kind == LayerKind.Animation && l.Animation == animation.Id);
+            var label = $"{animation.Label()}  ({animation.Frames.Count} frames{(users > 0 ? $", {users} layers" : string.Empty)})";
+            if (ImGui.Selectable($"{label}##anim{i}", i == selectedAnimation)) {
+                selectedAnimation = i;
+                selectedFrame = animation.Frames.Count > 0 ? 0 : -1;
+            }
+        }
+
+        if (SelectedAnimation is not { } selectedAnim) {
+            return;
+        }
+
+        if (ImGui.Button("Duplicate##anim")) {
+            var copy = selectedAnim.Clone();
+            copy.Id = Design.NextAnimationId();
+            copy.Name += " copy";
+            animations.Add(copy);
+            selectedAnimation = animations.Count - 1;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Delete##anim")) {
+            animations.RemoveAt(selectedAnimation);
+            selectedAnimation = Math.Min(selectedAnimation, animations.Count - 1);
+            selectedFrame = -1;
+            Changed();
+            return;
+        }
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.TextUnformatted($"Frames of {selectedAnim.Label()}");
+        ImGui.TextDisabled("add: \"Add as animation frame\" in the explorer");
+        var frames = selectedAnim.Frames;
+        for (var i = 0; i < frames.Count; i++) {
+            var frame = frames[i];
+            var file = Path.GetFileNameWithoutExtension(frame.Uld);
+            if (ImGui.Selectable($"{i + 1}.  {file} {frame.PartLabel()}{(frame.OwnLook ? "  (own look)" : string.Empty)}##frame{i}",
+                    i == selectedFrame)) {
+                selectedFrame = i;
+                playing = false;
+            }
+        }
+
+        if (SelectedFrame is null) {
+            return;
+        }
+
+        if (ImGui.Button("Earlier") && selectedFrame > 0) {
+            (frames[selectedFrame], frames[selectedFrame - 1]) = (frames[selectedFrame - 1], frames[selectedFrame]);
+            selectedFrame--;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Later") && selectedFrame < frames.Count - 1) {
+            (frames[selectedFrame], frames[selectedFrame + 1]) = (frames[selectedFrame + 1], frames[selectedFrame]);
+            selectedFrame++;
+            Changed();
+        }
+
+        if (ImGui.Button("Duplicate##frame")) {
+            frames.Insert(selectedFrame + 1, frames[selectedFrame].Clone());
+            selectedFrame++;
+            Changed();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Delete##frame")) {
+            frames.RemoveAt(selectedFrame);
+            selectedFrame = Math.Min(selectedFrame, frames.Count - 1);
+            Changed();
+        }
+    }
+
+    private void DrawAnimationCanvas()
+    {
+        if (SelectedAnimation is not { } animation) {
+            ImGui.TextWrapped("Make an animation with \"New animation\", or add a part with \"Add as animation frame\" " +
+                              "in the texture explorer.");
+            return;
+        }
+
+        var frames = animation.Frames.Count;
+        if (ImGui.Button(playing ? "Pause" : "Play")) {
+            playing = !playing;
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("<") && frames > 0) {
+            playing = false;
+            selectedFrame = (Math.Max(0, selectedFrame) - 1 + frames) % frames;
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button(">") && frames > 0) {
+            playing = false;
+            selectedFrame = (Math.Max(-1, selectedFrame) + 1) % frames;
+        }
+
+        ImGui.SameLine();
+        ImGui.Checkbox("Previous frame faintly", ref onionSkin);
+        Widgets.HelpMarker("While paused, the frame before the selected one is shown faintly, to line frames up.");
+
+        var time = ImGui.GetTime();
+        var shown = playing ? animation.FrameAt(time) : selectedFrame;
+        ImGui.SameLine();
+        ImGui.TextDisabled(frames == 0 ? "no frames yet" : $"frame {shown + 1} / {frames}  at {animation.FrameRate:0.#} fps");
+
+        var drawList = ImGui.GetWindowDrawList();
+        var min = ImGui.GetCursorScreenPos();
+        var size = Vector2.Max(ImGui.GetContentRegionAvail(), new Vector2(50, 50));
+        var max = min + size;
+        if (Backgrounds[background] != 0) {
+            drawList.AddRectFilled(min, max, Backgrounds[background]);
+        }
+
+        var origin = min + size / 2f + animationPan;
+        drawList.AddLine(origin - new Vector2(10, 0), origin + new Vector2(10, 0), 0x80FFFFFFu);
+        drawList.AddLine(origin - new Vector2(0, 10), origin + new Vector2(0, 10), 0x80FFFFFFu);
+
+        var centre = new Placement(Vector2.Zero, 1f, 0f, false, false);
+        var state = PreviewState();
+        drawList.PushClipRect(min, max, true);
+        if (!playing && onionSkin && frames > 1 && selectedFrame >= 0) {
+            DesignRenderer.DrawFrame(drawList, animation, (selectedFrame - 1 + frames) % frames, centre, PulseSource.None,
+                FillSource.None, origin, zoom, state, gauges.Textures, time, alpha: 0.35f);
+        }
+
+        DesignRenderer.DrawFrame(drawList, animation, shown, centre, PulseSource.None, FillSource.None, origin, zoom, state,
+            gauges.Textures, time);
+        if (!playing && SelectedFrame is { } frame && DesignRenderer.FrameQuad(frame, centre, gauges.Textures) is { } quad) {
+            var q = quad.Transform(origin, zoom);
+            drawList.AddQuad(q.TL, q.TR, q.BR, q.BL, 0xFF40D0FFu, 1.5f);
+        }
+
+        drawList.PopClipRect();
+
+        // Drag moves the selected frame (paused), right or middle drag pans, wheel zooms, arrows nudge.
+        ImGui.InvisibleButton("##animation-hit", size,
+            ImGuiButtonFlags.MouseButtonLeft | ImGuiButtonFlags.MouseButtonRight | ImGuiButtonFlags.MouseButtonMiddle);
+        var hovered = ImGui.IsItemHovered();
+        if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left) && SelectedFrame is not null) {
+            playing = false;
+            frameDragging = true;
+        }
+
+        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left)) {
+            if (frameDragging) {
+                Changed();
+            }
+
+            frameDragging = false;
+        }
+
+        if (frameDragging && SelectedFrame is { } moving && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 0f)) {
+            moving.Offset += ImGui.GetIO().MouseDelta / zoom;
+        }
+
+        if (ImGui.IsItemActive() && (ImGui.IsMouseDragging(ImGuiMouseButton.Right, 0f) || ImGui.IsMouseDragging(ImGuiMouseButton.Middle, 0f))) {
+            animationPan += ImGui.GetIO().MouseDelta;
+        }
+
+        if (hovered && ImGui.GetIO().MouseWheel != 0f) {
+            zoom = Math.Clamp(zoom * (ImGui.GetIO().MouseWheel > 0 ? 1.1f : 1f / 1.1f), 0.25f, 6f);
+        }
+
+        if (hovered && !playing && SelectedFrame is { } nudged) {
+            var step = ImGui.GetIO().KeyShift ? 10f : 1f;
+            var move = Vector2.Zero;
+            move.X += ImGui.IsKeyPressed(ImGuiKey.RightArrow) ? step : 0f;
+            move.X -= ImGui.IsKeyPressed(ImGuiKey.LeftArrow) ? step : 0f;
+            move.Y += ImGui.IsKeyPressed(ImGuiKey.DownArrow) ? step : 0f;
+            move.Y -= ImGui.IsKeyPressed(ImGuiKey.UpArrow) ? step : 0f;
+            if (move != Vector2.Zero) {
+                nudged.Offset += move;
+                Changed();
+            }
+        }
+
+        ImGui.SetCursorScreenPos(min + new Vector2(6, 4));
+        ImGui.TextDisabled("the cross is the animation's centre (the layer's position)  drag: move the selected frame");
+    }
+
+    private void DrawAnimationProperties()
+    {
+        if (SelectedAnimation is not { } animation) {
+            ImGui.TextWrapped("Select an animation in the list.");
+            return;
+        }
+
+        var changed = false;
+        changed |= ImGui.InputText("Name##anim", ref animation.Name, 80);
+        ImGui.TextDisabled($"Number #{animation.Id}: layers show it by this, so renaming is safe.");
+        changed |= ImGui.SliderFloat("Frame rate", ref animation.FrameRate, DesignAnimation.MinFrameRate,
+            DesignAnimation.MaxFrameRate, "%.1f fps");
+
+        Widgets.SectionHeader("Shared look");
+        ImGui.TextDisabled("for every frame without its own look");
+        using (ImRaii.PushId("shared-look")) {
+            changed |= DrawLook(animation.Look);
+        }
+
+        if (SelectedFrame is { } frame) {
+            Widgets.SectionHeader($"Frame {selectedFrame + 1}");
+            ImGui.TextDisabled($"{frame.Uld}  part {frame.PartLabel()}");
+            changed |= ImGui.Checkbox("High resolution##frame", ref frame.HiRes);
+            changed |= ImGui.DragFloat2("Offset", ref frame.Offset, 0.5f, -2000f, 2000f, "%.1f");
+            Widgets.HelpMarker("From the animation's centre, which the layer places. Drag on the canvas or use the arrows.");
+            changed |= ImGui.SliderFloat("Scale##frame", ref frame.Scale, DesignLayer.MinScale, 4f, "%.2fx");
+            changed |= ImGui.SliderFloat("Rotation##frame", ref frame.Rotation, -180f, 180f, "%.0f°");
+            changed |= ImGui.Checkbox("Flip left-right##frame", ref frame.FlipX);
+            ImGui.SameLine();
+            changed |= ImGui.Checkbox("Flip up-down##frame", ref frame.FlipY);
+
+            changed |= ImGui.Checkbox("Its own look", ref frame.OwnLook);
+            if (frame.OwnLook) {
+                using (ImRaii.PushId("frame-look")) {
+                    changed |= DrawLook(frame.Look);
+                }
+            }
+        }
+
+        if (changed) {
+            Changed();
+        }
+    }
+
+    private bool DrawLook(LayerLook look) => DrawLook(ref look.Opacity, ref look.Intensity, ref look.Additive,
+        ref look.Recolor, ref look.Colour, ref look.CustomColour, ref look.Saturation, ref look.Brightness);
+
+    /// <summary>The look settings, for a part layer's fields or a <see cref="LayerLook"/>.</summary>
+    private bool DrawLook(ref float opacity, ref float intensity, ref bool additive, ref RecolorMode recolor,
+        ref ColourSource colour, ref Vector4 customColour, ref float saturation, ref float brightness)
+    {
+        var changed = false;
+        changed |= ImGui.SliderFloat("Opacity", ref opacity, 0f, 1f, "%.2f");
+        changed |= ImGui.SliderFloat("Intensity", ref intensity, 0f, DesignLayer.MaxIntensity, "%.2f");
+        Widgets.HelpMarker("Above 1 it is drawn again on top of itself: brighter glows, especially additive.");
+        changed |= ImGui.Checkbox("Additive", ref additive);
+
+        changed |= Widgets.EnumCombo("Colour mode", ref recolor, RecolorModes);
+        Widgets.HelpMarker("Multiply only keeps colour the texture already has (a teal glow can't turn red).\n" +
+                           "Colourise turns it into brightness first, so any colour works.\n" +
+                           "Hue shift turns the texture's hues to the colour's hue, keeping its own variation.");
+        changed |= Widgets.EnumCombo("Colour", ref colour, ColourSources);
+        if (colour == ColourSource.Custom) {
+            changed |= ImGui.ColorEdit4("Its colour", ref customColour, ImGuiColorEditFlags.AlphaBar);
+        }
+        else {
+            // The setting as it is now (in the previewed state, for the colours that follow the gauge).
+            var spec = PreviewState().Colour(colour);
+            ImGui.ColorButton("##from", spec.A, ImGuiColorEditFlags.NoTooltip);
+            if (spec.Mode == ColorMode.Gradient) {
+                ImGui.SameLine();
+                ImGui.ColorButton("##to", spec.B, ImGuiColorEditFlags.NoTooltip);
+            }
+
+            ImGui.SameLine();
+            ImGui.TextDisabled("change it in the gauge's settings (/jge)");
+        }
+
+        if (recolor == RecolorMode.HueShift) {
+            changed |= ImGui.SliderFloat("Saturation", ref saturation, 0f, 2f, "%.2fx");
+            changed |= ImGui.SliderFloat("Brightness", ref brightness, 0f, 2f, "%.2fx");
+        }
+
+        return changed;
     }
 
     /// <summary>Starts a fresh history when the design was replaced (opened, new, another gauge).</summary>
@@ -263,6 +648,8 @@ internal sealed class DesignerWindow : Window
         tracked = Gauge.Config.Design;
         committed = state;
         selected = Math.Min(selected, Design.Layers.Count - 1);
+        selectedAnimation = Math.Min(selectedAnimation, Design.Animations.Count - 1);
+        selectedFrame = SelectedAnimation is { } a ? Math.Min(selectedFrame, a.Frames.Count - 1) : -1;
         renaming = -1;
         unsaved = true;
         libraryDirty = true;
@@ -682,7 +1069,27 @@ internal sealed class DesignerWindow : Window
         }
 
         ImGui.SameLine();
-        ImGui.TextDisabled("parts: Add in the explorer");
+        if (ImGui.SmallButton("Add animation")) {
+            ImGui.OpenPopup("##add-animation");
+        }
+
+        using (var popup = ImRaii.Popup("##add-animation")) {
+            if (popup) {
+                if (Design.Animations.Count == 0) {
+                    ImGui.TextDisabled("No animations yet: make one in the Animations tab.");
+                }
+
+                foreach (var animation in Design.Animations) {
+                    if (ImGui.Selectable(animation.Label())) {
+                        layers.Add(new DesignLayer { Name = animation.Name, Kind = LayerKind.Animation, Animation = animation.Id });
+                        selected = layers.Count - 1;
+                        Changed();
+                    }
+                }
+            }
+        }
+
+        ImGui.TextDisabled("parts: Add to design in the explorer");
         ImGui.Separator();
 
         for (var i = layers.Count - 1; i >= 0; i--) {
@@ -726,7 +1133,12 @@ internal sealed class DesignerWindow : Window
                 continue;
             }
 
-            var label = layer.Kind == LayerKind.Text ? $"{layer.Name}  (text)" : $"{layer.Name}  ({layer.PartLabel()})";
+            var label = layer.Kind switch
+            {
+                LayerKind.Text => $"{layer.Name}  (text)",
+                LayerKind.Animation => $"{layer.Name}  (animation #{layer.Animation})",
+                _ => $"{layer.Name}  ({layer.PartLabel()})",
+            };
             if (ImGui.Selectable(label, i == selected, ImGuiSelectableFlags.AllowDoubleClick)) {
                 selected = i;
                 if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) {
@@ -806,7 +1218,7 @@ internal sealed class DesignerWindow : Window
 
         drawList.PushClipRect(min, max, true);
         DesignRenderer.Draw(drawList, Design, origin, zoom, state, gauges.Textures, gauges.Text, ImGui.GetTime(), showAll);
-        if (Selected is { } layer && DesignRenderer.LayerQuad(layer, gauges.Textures) is { } quad) {
+        if (Selected is { } layer && DesignRenderer.LayerQuad(Design, layer, gauges.Textures) is { } quad) {
             var q = quad.Transform(origin, zoom);
             drawList.AddQuad(q.TL, q.TR, q.BR, q.BL, layer.Locked ? 0xA0A0A0A0u : 0xFF40D0FFu, 1.5f);
         }
@@ -888,6 +1300,21 @@ internal sealed class DesignerWindow : Window
             ImGui.TextDisabled($"{layer.Uld}  part {layer.PartLabel()}");
             changed |= ImGui.Checkbox("High resolution", ref layer.HiRes);
         }
+        else if (layer.Kind == LayerKind.Animation) {
+            var current = Design.AnimationById(layer.Animation);
+            using (var combo = ImRaii.Combo("Animation", current?.Label() ?? $"#{layer.Animation} (missing)")) {
+                if (combo) {
+                    foreach (var animation in Design.Animations) {
+                        if (ImGui.Selectable(animation.Label(), animation.Id == layer.Animation)) {
+                            layer.Animation = animation.Id;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+
+            ImGui.TextDisabled("Its look is set in the Animations tab.");
+        }
 
         Widgets.SectionHeader("Place");
         changed |= ImGui.Checkbox("Locked", ref layer.Locked);
@@ -897,7 +1324,7 @@ internal sealed class DesignerWindow : Window
         var locked = ImRaii.Disabled(layer.Locked);
         changed |= ImGui.DragFloat2("Position", ref layer.Position, 0.5f, -5000f, 5000f, "%.1f");
         changed |= ImGui.SliderFloat("Scale", ref layer.Scale, DesignLayer.MinScale, 4f, "%.2fx");
-        if (layer.Kind == LayerKind.Part) {
+        if (layer.Kind is LayerKind.Part or LayerKind.Animation) {
             changed |= ImGui.SliderFloat("Rotation", ref layer.Rotation, -180f, 180f, "%.0f°");
             changed |= ImGui.Checkbox("Flip left-right", ref layer.FlipX);
             ImGui.SameLine();
@@ -921,41 +1348,15 @@ internal sealed class DesignerWindow : Window
             Widgets.HelpMarker("50 is enough to Reawaken: e.g. one background below 50 and another at or above it.");
         }
 
-        if (layer.Kind == LayerKind.Part) {
+        if (layer.Kind is LayerKind.Part or LayerKind.Animation) {
             changed |= Widgets.EnumCombo("Fill level", ref layer.Fill, FillSources);
             changed |= Widgets.EnumCombo("Pulse with", ref layer.Pulse, PulseSources);
+        }
 
+        if (layer.Kind == LayerKind.Part) {
             Widgets.SectionHeader("Look");
-            changed |= ImGui.SliderFloat("Opacity", ref layer.Opacity, 0f, 1f, "%.2f");
-            changed |= ImGui.SliderFloat("Intensity", ref layer.Intensity, 0f, DesignLayer.MaxIntensity, "%.2f");
-            Widgets.HelpMarker("Above 1 the layer is drawn again on top of itself: brighter glows, especially additive.");
-            changed |= ImGui.Checkbox("Additive", ref layer.Additive);
-
-            changed |= Widgets.EnumCombo("Colour mode", ref layer.Recolor, RecolorModes);
-            Widgets.HelpMarker("Multiply only keeps colour the texture already has (a teal glow can't turn red).\n" +
-                               "Colourise turns it into brightness first, so any colour works.\n" +
-                               "Hue shift turns the texture's hues to the colour's hue, keeping its own variation.");
-            changed |= Widgets.EnumCombo("Colour", ref layer.Colour, ColourSources);
-            if (layer.Colour == ColourSource.Custom) {
-                changed |= ImGui.ColorEdit4("Its colour", ref layer.CustomColour, ImGuiColorEditFlags.AlphaBar);
-            }
-            else {
-                // The setting as it is now (in the previewed state, for the colours that follow the gauge).
-                var spec = PreviewState().Colour(layer.Colour);
-                ImGui.ColorButton("##from", spec.A, ImGuiColorEditFlags.NoTooltip);
-                if (spec.Mode == ColorMode.Gradient) {
-                    ImGui.SameLine();
-                    ImGui.ColorButton("##to", spec.B, ImGuiColorEditFlags.NoTooltip);
-                }
-
-                ImGui.SameLine();
-                ImGui.TextDisabled("change it in the gauge's settings (/jge)");
-            }
-
-            if (layer.Recolor == RecolorMode.HueShift) {
-                changed |= ImGui.SliderFloat("Saturation", ref layer.Saturation, 0f, 2f, "%.2fx");
-                changed |= ImGui.SliderFloat("Brightness", ref layer.Brightness, 0f, 2f, "%.2fx");
-            }
+            changed |= DrawLook(ref layer.Opacity, ref layer.Intensity, ref layer.Additive, ref layer.Recolor,
+                ref layer.Colour, ref layer.CustomColour, ref layer.Saturation, ref layer.Brightness);
         }
 
         if (changed) {

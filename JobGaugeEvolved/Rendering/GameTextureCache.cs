@@ -62,15 +62,15 @@ internal sealed class GameTextureCache : IDisposable
     }
 
     /// <summary>Resolves a layer's part, recoloured as asked. False while something is still loading, or if it doesn't exist.</summary>
-    public bool TryGetPart(DesignLayer layer, RecolorSettings recolor, out ResolvedPart part)
+    public bool TryGetPart(string uldPath, uint list, int index, bool hiRes, RecolorSettings recolor, out ResolvedPart part)
     {
         part = default;
-        if (Uld(layer.Uld) is not { } uld || !uld.Parts.TryGetValue((layer.List, layer.Part), out var p) ||
+        if (Uld(uldPath) is not { } uld || !uld.Parts.TryGetValue((list, index), out var p) ||
             !uld.Textures.TryGetValue(p.TextureId, out var basePath)) {
             return false;
         }
 
-        var path = layer.HiRes ? GameTextures.HiResPath(basePath) : basePath;
+        var path = hiRes ? GameTextures.HiResPath(basePath) : basePath;
         var scale = path != basePath ? GameTextures.HiResScale : 1f;
         if (!TryGetTexture(path, recolor, out var texture)) {
             return false;
@@ -87,10 +87,10 @@ internal sealed class GameTextureCache : IDisposable
     }
 
     /// <summary>The part's size in gauge units, without loading its texture; false if the part doesn't exist.</summary>
-    public bool TryGetPartSize(DesignLayer layer, out Vector2 size)
+    public bool TryGetPartSize(string uldPath, uint list, int index, out Vector2 size)
     {
         size = default;
-        if (Uld(layer.Uld) is not { } uld || !uld.Parts.TryGetValue((layer.List, layer.Part), out var p)) {
+        if (Uld(uldPath) is not { } uld || !uld.Parts.TryGetValue((list, index), out var p)) {
             return false;
         }
 

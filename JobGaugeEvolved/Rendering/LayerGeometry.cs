@@ -34,9 +34,30 @@ internal readonly record struct LayerQuad(Vector2 TL, Vector2 TR, Vector2 BR, Ve
     };
 }
 
+/// <summary>Where something is placed: its centre, scale, clockwise rotation in degrees and flips.</summary>
+public readonly record struct Placement(Vector2 Centre, float Scale, float Rotation, bool FlipX, bool FlipY)
+{
+    /// <summary>
+    /// A child placed inside this one: <paramref name="offset"/> is in this placement's own (scaled, rotated, flipped)
+    /// frame, so an animation frame follows its layer. A mirrored parent mirrors the child's offset and rotation.
+    /// </summary>
+    public Placement Then(Vector2 offset, float scale, float rotation, bool flipX, bool flipY)
+    {
+        var local = new Vector2(FlipX ? -offset.X : offset.X, FlipY ? -offset.Y : offset.Y) * Scale;
+        var (sin, cos) = MathF.SinCos(Rotation * MathF.PI / 180f);
+        var centre = Centre + new Vector2(local.X * cos - local.Y * sin, local.X * sin + local.Y * cos);
+        var mirrored = FlipX ^ FlipY;
+        return new Placement(centre, Scale * scale, Rotation + (mirrored ? -rotation : rotation), FlipX ^ flipX, FlipY ^ flipY);
+    }
+}
+
 /// <summary>Where a design layer lands. Only uses the BCL, so it is unit-tested.</summary>
 internal static class LayerGeometry
 {
+    /// <summary>A part of <paramref name="size"/> at a <see cref="Placement"/>.</summary>
+    public static LayerQuad Quad(Placement at, Vector2 size, Vector2 uvMin, Vector2 uvMax, float cropTop = 0f) =>
+        Quad(at.Centre, size, at.Scale, at.Rotation, at.FlipX, at.FlipY, uvMin, uvMax, cropTop);
+
     /// <param name="centre">The layer's centre in gauge units.</param>
     /// <param name="size">Its unscaled size in gauge units (the part's W and H).</param>
     /// <param name="uvMin">The part's top-left UV in its texture.</param>
