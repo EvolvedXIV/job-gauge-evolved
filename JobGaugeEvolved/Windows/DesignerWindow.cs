@@ -124,6 +124,7 @@ internal sealed class DesignerWindow : Window
     private bool pendingCommit;
     private int renaming = -1;
     private bool focusRename;
+    private bool scrollToSelected;
 
     // Animations tab.
     private bool animationsTab;
@@ -176,6 +177,7 @@ internal sealed class DesignerWindow : Window
 
         Design.Layers.Add(layer);
         selected = Design.Layers.Count - 1;
+        scrollToSelected = true;
         IsOpen = true;
         Changed();
     }
@@ -340,81 +342,92 @@ internal sealed class DesignerWindow : Window
         }
 
         ImGui.Separator();
-        for (var i = 0; i < animations.Count; i++) {
-            var animation = animations[i];
-            var users = Design.Layers.Count(l => l.Kind == LayerKind.Animation && l.Animation == animation.Id);
-            var label = $"{animation.Label()}  ({animation.Frames.Count} frames{(users > 0 ? $", {users} layers" : string.Empty)})";
-            if (ImGui.Selectable($"{label}##anim{i}", i == selectedAnimation)) {
-                selectedAnimation = i;
-                selectedFrame = animation.Frames.Count > 0 ? 0 : -1;
+
+        // A third of the pane for the animations, the rest for the frames; both lists scroll on their own.
+        var listHeight = MathF.Max(ImGui.GetTextLineHeightWithSpacing() * 3f, ImGui.GetContentRegionAvail().Y * 0.3f);
+        using (var rows = ImRaii.Child("##animation-rows", new Vector2(0, listHeight), false)) {
+            if (rows) {
+                for (var i = 0; i < animations.Count; i++) {
+                    var animation = animations[i];
+                    var users = Design.Layers.Count(l => l.Kind == LayerKind.Animation && l.Animation == animation.Id);
+                    var label = $"{animation.Label()}  ({animation.Frames.Count} frames{(users > 0 ? $", {users} layers" : string.Empty)})";
+                    if (ImGui.Selectable($"{label}##anim{i}", i == selectedAnimation)) {
+                        selectedAnimation = i;
+                        selectedFrame = animation.Frames.Count > 0 ? 0 : -1;
+                    }
+                }
             }
         }
 
-        if (SelectedAnimation is not { } selectedAnim) {
-            return;
-        }
+        var selectedAnim = SelectedAnimation;
+        using (ImRaii.Disabled(selectedAnim is null)) {
+            if (ImGui.Button("Duplicate##anim") && selectedAnim is not null) {
+                var copy = selectedAnim.Clone();
+                copy.Id = Design.NextAnimationId();
+                copy.Name += " copy";
+                animations.Add(copy);
+                selectedAnimation = animations.Count - 1;
+                Changed();
+            }
 
-        if (ImGui.Button("Duplicate##anim")) {
-            var copy = selectedAnim.Clone();
-            copy.Id = Design.NextAnimationId();
-            copy.Name += " copy";
-            animations.Add(copy);
-            selectedAnimation = animations.Count - 1;
-            Changed();
-        }
-
-        ImGui.SameLine();
-        if (ImGui.Button("Delete##anim")) {
-            animations.RemoveAt(selectedAnimation);
-            selectedAnimation = Math.Min(selectedAnimation, animations.Count - 1);
-            selectedFrame = -1;
-            Changed();
-            return;
+            ImGui.SameLine();
+            if (ImGui.Button("Delete##anim") && selectedAnim is not null) {
+                animations.RemoveAt(selectedAnimation);
+                selectedAnimation = Math.Min(selectedAnimation, animations.Count - 1);
+                selectedFrame = -1;
+                Changed();
+                selectedAnim = SelectedAnimation;
+            }
         }
 
         ImGui.Spacing();
         ImGui.Separator();
-        ImGui.TextUnformatted($"Frames of {selectedAnim.Label()}");
+        ImGui.TextUnformatted(selectedAnim is null ? "Frames" : $"Frames of {selectedAnim.Label()}");
         ImGui.TextDisabled("add: \"Add as animation frame\" in the explorer");
-        var frames = selectedAnim.Frames;
-        for (var i = 0; i < frames.Count; i++) {
-            var frame = frames[i];
-            var file = Path.GetFileNameWithoutExtension(frame.Uld);
-            if (ImGui.Selectable($"{i + 1}.  {file} {frame.PartLabel()}{(frame.OwnLook ? "  (own look)" : string.Empty)}##frame{i}",
-                    i == selectedFrame)) {
-                selectedFrame = i;
-                playing = false;
+
+        using (var rows = ImRaii.Child("##frame-rows", new Vector2(0, -ControlsHeight(2)), false)) {
+            if (rows) {
+                var frames = selectedAnim?.Frames ?? [];
+                for (var i = 0; i < frames.Count; i++) {
+                    var frame = frames[i];
+                    var file = Path.GetFileNameWithoutExtension(frame.Uld);
+                    if (ImGui.Selectable($"{i + 1}.  {file} {frame.PartLabel()}{(frame.OwnLook ? "  (own look)" : string.Empty)}##frame{i}",
+                            i == selectedFrame)) {
+                        selectedFrame = i;
+                        playing = false;
+                    }
+                }
             }
         }
 
-        if (SelectedFrame is null) {
-            return;
-        }
+        ImGui.Separator();
+        using (ImRaii.Disabled(SelectedFrame is null)) {
+            var frames = selectedAnim?.Frames;
+            if (ImGui.Button("Earlier") && frames is not null && SelectedFrame is not null && selectedFrame > 0) {
+                (frames[selectedFrame], frames[selectedFrame - 1]) = (frames[selectedFrame - 1], frames[selectedFrame]);
+                selectedFrame--;
+                Changed();
+            }
 
-        if (ImGui.Button("Earlier") && selectedFrame > 0) {
-            (frames[selectedFrame], frames[selectedFrame - 1]) = (frames[selectedFrame - 1], frames[selectedFrame]);
-            selectedFrame--;
-            Changed();
-        }
+            ImGui.SameLine();
+            if (ImGui.Button("Later") && frames is not null && SelectedFrame is not null && selectedFrame < frames.Count - 1) {
+                (frames[selectedFrame], frames[selectedFrame + 1]) = (frames[selectedFrame + 1], frames[selectedFrame]);
+                selectedFrame++;
+                Changed();
+            }
 
-        ImGui.SameLine();
-        if (ImGui.Button("Later") && selectedFrame < frames.Count - 1) {
-            (frames[selectedFrame], frames[selectedFrame + 1]) = (frames[selectedFrame + 1], frames[selectedFrame]);
-            selectedFrame++;
-            Changed();
-        }
+            if (ImGui.Button("Duplicate##frame") && frames is not null && SelectedFrame is not null) {
+                frames.Insert(selectedFrame + 1, frames[selectedFrame].Clone());
+                selectedFrame++;
+                Changed();
+            }
 
-        if (ImGui.Button("Duplicate##frame")) {
-            frames.Insert(selectedFrame + 1, frames[selectedFrame].Clone());
-            selectedFrame++;
-            Changed();
-        }
-
-        ImGui.SameLine();
-        if (ImGui.Button("Delete##frame")) {
-            frames.RemoveAt(selectedFrame);
-            selectedFrame = Math.Min(selectedFrame, frames.Count - 1);
-            Changed();
+            ImGui.SameLine();
+            if (ImGui.Button("Delete##frame") && frames is not null && SelectedFrame is not null) {
+                frames.RemoveAt(selectedFrame);
+                selectedFrame = Math.Min(selectedFrame, frames.Count - 1);
+                Changed();
+            }
         }
     }
 
@@ -1099,6 +1112,22 @@ internal sealed class DesignerWindow : Window
         ImGui.TextDisabled("parts: Add to design in the explorer");
         ImGui.Separator();
 
+        // The rows scroll on their own; the controls below stay where they are.
+        using (var rows = ImRaii.Child("##layer-rows", new Vector2(0, -ControlsHeight(3)), false)) {
+            if (rows) {
+                DrawLayerRows(layers);
+            }
+        }
+
+        DrawLayerControls(layers);
+    }
+
+    /// <summary>Room for <paramref name="rows"/> rows of buttons under a separator.</summary>
+    private static float ControlsHeight(int rows) =>
+        ImGui.GetFrameHeightWithSpacing() * rows + ImGui.GetStyle().ItemSpacing.Y * 2f + 1f;
+
+    private void DrawLayerRows(List<DesignLayer> layers)
+    {
         for (var i = layers.Count - 1; i >= 0; i--) {
             var layer = layers[i];
             using var id = ImRaii.PushId(i);
@@ -1153,58 +1182,71 @@ internal sealed class DesignerWindow : Window
                     focusRename = true;
                 }
             }
-        }
 
-        if (Selected is null) {
-            return;
+            // A layer picked on the canvas (or just added) is scrolled into view.
+            if (scrollToSelected && i == selected) {
+                ImGui.SetScrollHereY();
+                scrollToSelected = false;
+            }
         }
+    }
 
+    private void DrawLayerControls(List<DesignLayer> layers)
+    {
         ImGui.Separator();
-        if (ImGui.Button("Forward") && selected < layers.Count - 1) {
+        using var disabled = ImRaii.Disabled(Selected is null);
+        if (ImGui.Button("Forward") && Selected is not null && selected < layers.Count - 1) {
             (layers[selected], layers[selected + 1]) = (layers[selected + 1], layers[selected]);
             selected++;
+            scrollToSelected = true;
             Changed();
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("Back") && selected > 0) {
+        if (ImGui.Button("Back") && Selected is not null && selected > 0) {
             (layers[selected], layers[selected - 1]) = (layers[selected - 1], layers[selected]);
             selected--;
+            scrollToSelected = true;
             Changed();
         }
 
-        if (ImGui.Button("To front")) {
+        if (ImGui.Button("To front") && Selected is not null) {
             var layer = layers[selected];
             layers.RemoveAt(selected);
             layers.Add(layer);
             selected = layers.Count - 1;
+            scrollToSelected = true;
             Changed();
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("To back")) {
+        if (ImGui.Button("To back") && Selected is not null) {
             var layer = layers[selected];
             layers.RemoveAt(selected);
             layers.Insert(0, layer);
             selected = 0;
+            scrollToSelected = true;
             Changed();
         }
 
-        if (ImGui.Button("Duplicate")) {
+        if (ImGui.Button("Duplicate") && Selected is not null) {
             var copy = layers[selected].Clone();
             copy.Name += " copy";
             copy.Position += new Vector2(8, 8);
             layers.Insert(selected + 1, copy);
             selected++;
+            scrollToSelected = true;
             Changed();
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("Delete")) {
+        if (ImGui.Button("Delete") && Selected is not null) {
             layers.RemoveAt(selected);
             selected = Math.Min(selected, layers.Count - 1);
+            scrollToSelected = true;
             Changed();
         }
+
     }
 
     private void DrawCanvas()
@@ -1241,6 +1283,7 @@ internal sealed class DesignerWindow : Window
             var hit = DesignRenderer.HitTest(Design, gauges.Textures, units);
             if (hit >= 0) {
                 selected = hit;
+                scrollToSelected = true;
             }
 
             dragging = hit >= 0;
