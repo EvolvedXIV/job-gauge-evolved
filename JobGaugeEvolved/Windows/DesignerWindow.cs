@@ -1701,9 +1701,18 @@ internal sealed class DesignerWindow : Window
 
         changed |= ImGui.DragFloat2(layer.Follow == LayerFollow.FillEdge ? "Offset" : "Position", ref layer.Position, 0.5f,
             -5000f, 5000f, "%.1f");
+
+        // Scale, rotation and flips keep the middle of what it draws where it is (a group's layers, an animation's frames).
+        var turn = BeginTurn(layer);
         changed |= ImGui.SliderFloat("Scale", ref layer.Scale, DesignLayer.MinScale, 4f, "%.2fx");
         if (layer.Kind is LayerKind.Part or LayerKind.Animation or LayerKind.Group or LayerKind.Shape) {
             changed |= ImGui.SliderFloat("Rotation", ref layer.Rotation, -180f, 180f, "%.0f°");
+            if (layer.Kind is LayerKind.Group or LayerKind.Animation) {
+                Widgets.HelpMarker(layer.Kind == LayerKind.Group
+                    ? "Turns, scales and flips around the middle of its layers, so it stays in place."
+                    : "Turns, scales and flips around the middle of its frames, so it stays in place.");
+            }
+
             changed |= ImGui.Checkbox("Flip left-right", ref layer.FlipX);
             ImGui.SameLine();
             changed |= ImGui.Checkbox("Flip up-down", ref layer.FlipY);
@@ -1713,6 +1722,7 @@ internal sealed class DesignerWindow : Window
             changed |= ImGui.SliderFloat("Text height", ref layer.TextSize, 6f, 80f, "%.0f");
         }
 
+        EndTurn(layer, turn);
         locked.Dispose();
 
         if (layer.Kind == LayerKind.Shape) {
@@ -1784,6 +1794,42 @@ internal sealed class DesignerWindow : Window
         if (changed) {
             Changed();
         }
+    }
+
+    /// <summary>A layer's place before its scale, rotation or flips are edited, and the point to keep still.</summary>
+    private readonly record struct Turn(Placement Parent, Placement Before, Vector2 Pivot, float Scale, float Rotation,
+        bool FlipX, bool FlipY);
+
+    /// <summary>
+    /// Notes where the middle of what a layer draws is before its scale, rotation or flips are edited, for
+    /// <see cref="EndTurn"/>; null if that is its own centre already (a part, a shape) or nothing resolves yet.
+    /// </summary>
+    private Turn? BeginTurn(DesignLayer layer)
+    {
+        if (SelectedSlot is not { } slot || !ReferenceEquals(slot.Layer, layer) ||
+            DesignRenderer.OwnBounds(Design, layer, gauges.Textures) is not { } box) {
+            return null;
+        }
+
+        var pivot = new Vector2(box.X + box.W / 2f, box.Y + box.H / 2f);
+        return pivot.LengthSquared() < 1e-6f
+            ? null
+            : new Turn(slot.Parent, DesignRenderer.Place(Design, layer, slot.Parent, gauges.Textures, null), pivot,
+                layer.Scale, layer.Rotation, layer.FlipX, layer.FlipY);
+    }
+
+    /// <summary>After an edit to a layer's scale, rotation or flips, moves it so the middle noted by <see cref="BeginTurn"/> stays put.</summary>
+    private void EndTurn(DesignLayer layer, Turn? turn)
+    {
+        if (turn is not { } t ||
+            (layer.Scale == t.Scale && layer.Rotation == t.Rotation && layer.FlipX == t.FlipX && layer.FlipY == t.FlipY)) {
+            return;
+        }
+
+        // As Sanitize will have it, so the middle is kept still for the scale that stays.
+        layer.Scale = Math.Clamp(layer.Scale, DesignLayer.MinScale, DesignLayer.MaxScale);
+        var after = DesignRenderer.Place(Design, layer, t.Parent, gauges.Textures, null);
+        layer.Position += LayerGeometry.KeepInPlace(t.Parent, t.Before, after, t.Pivot);
     }
 
     /// <summary>A new shape layer with a size that suits the shape.</summary>

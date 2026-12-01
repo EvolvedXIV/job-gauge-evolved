@@ -40,6 +40,8 @@ Animations (`DesignAnimation`: frames of parts, a frame rate, a shared look and 
 with its layer's by `Placement.Then` (tested). Groups are layers of kind `Group` holding `Children` (at most
 `DesignLayer.MaxDepth` deep); the renderer, bounds and hit-testing walk into them with the groups' placements, and the
 designer selects layers by path (`LayerSlot`). `Placement.Relative` keeps a layer in place when it moves in or out.
+A group's origin is not the middle of its layers, so the designer's scale, rotation and flip controls move the layer
+afterwards (`LayerGeometry.KeepInPlace`, tested) to keep the middle of what it draws (`DesignRenderer.OwnBounds`) still.
 Layers have unique `Id`s (assigned by `GaugeDesign.Sanitize`); a layer with `Follow = FillEdge` sits on another layer's
 fill line (`LayerGeometry.FillEdge`, tested) via `DesignRenderer.Place`; without a game state its box covers its travel.
 Shape layers (`LayerKind.Shape`) are glows only: `Rendering/ShapeGeometry` gives each `ShapeKind`'s convex outline and
