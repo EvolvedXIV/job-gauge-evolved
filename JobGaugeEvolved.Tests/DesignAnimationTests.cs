@@ -65,6 +65,7 @@ public class DesignAnimationTests
         design.Animations[0].Frames[1].OwnLook = true;
         design.Animations[0].Frames[1].Look.Recolor = RecolorMode.Colourise;
         design.Animations[0].Frames[2].Offset = new Vector2(-4, 2);
+        design.Sanitize();   // as the designer always has it (layers get their ids)
 
         var back = GaugeDesign.FromJson(design.ToJson());
         Assert.NotNull(back);

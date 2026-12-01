@@ -77,6 +77,10 @@ at runtime (nothing from the game is shipped):
   or lock with it. Fold a group in the list; **Into group** and **Out of group** move a layer while keeping it where
   it is on screen. On the canvas a click picks the layer under the mouse, inside groups too; with a group selected,
   dragging inside its outline moves the whole group.
+- Following a fill level: a layer's **Follow** can be "Top edge of a layer's fill level": its centre then sits on
+  the middle of another layer's fill line (the top edge of what that layer's fill level leaves) and moves with it,
+  without being cut off itself; its position becomes an offset from that point. For a surface or a glow riding on
+  the Serpent Offering liquid, say.
 - Saved designs: **Save as…** names the design and saves it as a file in the plugin's settings folder
   (`designs/<Job>/<name>.json`), apart from the settings, so it survives updates and switching versions. The design
   dropdown lists them all to switch between (it asks before dropping unsaved changes); **Save** updates the open one,

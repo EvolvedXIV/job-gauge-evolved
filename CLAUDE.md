@@ -40,6 +40,8 @@ Animations (`DesignAnimation`: frames of parts, a frame rate, a shared look and 
 with its layer's by `Placement.Then` (tested). Groups are layers of kind `Group` holding `Children` (at most
 `DesignLayer.MaxDepth` deep); the renderer, bounds and hit-testing walk into them with the groups' placements, and the
 designer selects layers by path (`LayerSlot`). `Placement.Relative` keeps a layer in place when it moves in or out.
+Layers have unique `Id`s (assigned by `GaugeDesign.Sanitize`); a layer with `Follow = FillEdge` sits on another layer's
+fill line (`LayerGeometry.FillEdge`, tested) via `DesignRenderer.Place`; without a game state its box covers its travel.
 `Rendering/GameTextureCache.cs` resolves parts and builds recoloured copies (`Rendering/Recolor.cs`, tested: colourise,
 hue shift) by reading the texture back and creating a new one.
 

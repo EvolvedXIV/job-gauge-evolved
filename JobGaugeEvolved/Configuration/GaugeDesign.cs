@@ -102,6 +102,18 @@ public enum ColourSource
     RearCentre,
 }
 
+/// <summary>What a layer's position follows, besides its own place.</summary>
+public enum LayerFollow
+{
+    None,
+
+    /// <summary>
+    /// The middle of another layer's fill line (<see cref="DesignLayer.FollowLayer"/>): the top edge of its visible part
+    /// as its fill level crops it. The layer's own position is then an offset from that point.
+    /// </summary>
+    FillEdge,
+}
+
 /// <summary>Layers that fill from the bottom with a gauge value (the rest is cropped off the top).</summary>
 public enum FillSource
 {
@@ -202,6 +214,15 @@ public sealed class DesignLayer
     /// <summary>For <see cref="LayerKind.Animation"/>: the animation's <see cref="DesignAnimation.Id"/>.</summary>
     public int Animation;
 
+    /// <summary>A number other layers refer to it by (it stays when renamed); unique in the design.</summary>
+    public int Id;
+
+    /// <summary>What its position follows; with <see cref="LayerFollow.FillEdge"/>, <see cref="Position"/> is an offset.</summary>
+    public LayerFollow Follow = LayerFollow.None;
+
+    /// <summary>The <see cref="Id"/> of the layer whose fill edge it follows.</summary>
+    public int FollowLayer;
+
     /// <summary>For <see cref="LayerKind.Group"/>: its layers, drawn in order (the first at the back).</summary>
     public List<DesignLayer> Children = new();
 
@@ -287,6 +308,10 @@ public sealed class DesignLayer
 
         if (!Enum.IsDefined(Pulse)) {
             Pulse = PulseSource.None;
+        }
+
+        if (!Enum.IsDefined(Follow)) {
+            Follow = LayerFollow.None;
         }
 
         if (!Enum.IsDefined(PulseMode)) {
@@ -456,6 +481,33 @@ public sealed class DesignAnimation
     }
 }
 
+/// <summary>Positions in the layer tree. Paths are indices from the top list into groups.</summary>
+internal static class LayerTree
+{
+    /// <summary>
+    /// Where a layer moving into a group goes among the group's layers, so its place in the stack doesn't jump: on
+    /// top if it was above (in front of) the group, at the bottom if it was below, and just above the part of the group
+    /// it came from if it was already inside it (in a group within).
+    /// </summary>
+    /// <param name="layerPath">The moving layer's path.</param>
+    /// <param name="groupPath">The group's path (not the layer itself, nor inside it).</param>
+    /// <param name="childCount">How many layers the group holds now.</param>
+    public static int IndexForMoveInto(IReadOnlyList<int> layerPath, IReadOnlyList<int> groupPath, int childCount)
+    {
+        var k = 0;
+        while (k < layerPath.Count && k < groupPath.Count && layerPath[k] == groupPath[k]) {
+            k++;
+        }
+
+        if (k == groupPath.Count && k < layerPath.Count) {
+            return Math.Min(layerPath[k] + 1, childCount);
+        }
+
+        // Where their paths part, the later index is drawn in front (higher in the list).
+        return k < layerPath.Count && k < groupPath.Count && layerPath[k] > groupPath[k] ? childCount : 0;
+    }
+}
+
 internal static class Sane
 {
     public static float Clamp(float value, float min, float max, float fallback) =>
@@ -508,6 +560,15 @@ public sealed class GaugeDesign
             layer.Sanitize();
         }
 
+        // Layers: each needs its own positive id, as followers refer to them by that (the first keeps its id).
+        var layerIds = new HashSet<int>();
+        foreach (var layer in AllLayers()) {
+            if (layer.Id <= 0 || !layerIds.Add(layer.Id)) {
+                layer.Id = NextLayerId();
+                layerIds.Add(layer.Id);
+            }
+        }
+
         // Animations: each needs its own positive id, as layers refer to it by that.
         Animations ??= new List<DesignAnimation>();
         Animations.RemoveAll(a => a is null);
@@ -523,6 +584,12 @@ public sealed class GaugeDesign
 
     /// <summary>Every layer, including those inside groups.</summary>
     public IEnumerable<DesignLayer> AllLayers() => Layers.SelectMany(l => l.SelfAndDescendants());
+
+    /// <summary>An id no layer uses yet.</summary>
+    public int NextLayerId() => AllLayers().Select(l => l.Id).DefaultIfEmpty(0).Max() + 1;
+
+    /// <summary>The layer with an id (at any depth), or null.</summary>
+    public DesignLayer? LayerById(int id) => id <= 0 ? null : AllLayers().FirstOrDefault(l => l.Id == id);
 
     /// <summary>The animation a layer refers to, or null.</summary>
     public DesignAnimation? AnimationById(int id) => Animations.Find(a => a.Id == id);

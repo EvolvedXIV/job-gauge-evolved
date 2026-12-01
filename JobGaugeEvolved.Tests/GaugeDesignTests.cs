@@ -27,7 +27,9 @@ public class GaugeDesignTests
     [Fact]
     public void ADesignSurvivesCopyAndPaste()
     {
-        var text = Sample().ToJson();
+        var sample = Sample();
+        sample.Sanitize();   // as the designer always has it (layers get their ids)
+        var text = sample.ToJson();
         Assert.DoesNotContain("\n", text);           // one line, to paste into a message
         Assert.Contains("\"HueShift\"", text);       // enums by name, readable and stable
 

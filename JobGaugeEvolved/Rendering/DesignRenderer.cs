@@ -37,13 +37,13 @@ internal static class DesignRenderer
 
             switch (layer.Kind) {
                 case LayerKind.Group:
-                    DrawLayers(drawList, design, layer.Children, parent.Then(layer.Placement()), origin, scale, state,
-                        textures, text, time, ignoreConditions);
+                    DrawLayers(drawList, design, layer.Children, Place(design, layer, parent, textures, state), origin, scale,
+                        state, textures, text, time, ignoreConditions);
                     break;
 
                 case LayerKind.Text:
                     if (text != null && state.Text(layer.Text) is { Length: > 0 } value) {
-                        text.Draw(drawList, value, origin + parent.ToWorld(layer.Position) * scale,
+                        text.Draw(drawList, value, origin + Place(design, layer, parent, textures, state).Centre * scale,
                             layer.TextSize * layer.Scale * parent.Scale * scale);
                     }
 
@@ -51,18 +51,64 @@ internal static class DesignRenderer
 
                 case LayerKind.Animation:
                     if (design.AnimationById(layer.Animation) is { } animation && animation.FrameAt(time) is var index and >= 0) {
-                        DrawFrame(drawList, animation, index, parent.Then(layer.Placement()), layer.PulseSpec(), layer.Fill,
-                            origin, scale, state, textures, time);
+                        DrawFrame(drawList, animation, index, Place(design, layer, parent, textures, state), layer.PulseSpec(),
+                            layer.Fill, origin, scale, state, textures, time);
                     }
 
                     break;
 
                 default:
-                    DrawPart(drawList, layer.Uld, layer.List, layer.Part, layer.HiRes, parent.Then(layer.Placement()),
+                    DrawPart(drawList, layer.Uld, layer.List, layer.Part, layer.HiRes, Place(design, layer, parent, textures, state),
                         layer.Look(), layer.PulseSpec(), layer.Fill, origin, scale, state, textures, time);
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// Where a layer is, inside <paramref name="parent"/>: its own place, moved onto the fill edge it follows if it does
+    /// (its position is then an offset from that point). <paramref name="fill"/> overrides the target's fill level;
+    /// without it, the level comes from <paramref name="state"/> (full without a state).
+    /// </summary>
+    public static Placement Place(GaugeDesign design, DesignLayer layer, Placement parent, GameTextureCache textures,
+        IDesignState? state, float? fill = null) => Place(design, layer, parent, textures, state, fill, 0);
+
+    private static Placement Place(GaugeDesign design, DesignLayer layer, Placement parent, GameTextureCache textures,
+        IDesignState? state, float? fill, int depth)
+    {
+        var at = parent.Then(layer.Placement());
+        if (layer.Follow != LayerFollow.FillEdge || depth > 4 || FindLayer(design, layer.FollowLayer) is not { } target ||
+            ReferenceEquals(target.Layer, layer) ||
+            !textures.TryGetPartSize(target.Layer.Uld, target.Layer.List, target.Layer.Part, out var size)) {
+            return at;
+        }
+
+        // The target may follow something too (a chain, a few deep at most).
+        var targetAt = Place(design, target.Layer, target.Parent, textures, state, fill, depth + 1);
+        var level = target.Layer.Fill == FillSource.None ? 1f
+            : fill ?? (state is null ? 1f : Math.Clamp(state.Fill(target.Layer.Fill), 0f, 1f));
+        var edge = LayerGeometry.FillEdge(targetAt, size, level);
+        var offset = parent.ToWorld(layer.Position) - parent.ToWorld(Vector2.Zero);
+        return at with { Centre = edge + offset };
+    }
+
+    /// <summary>A layer by id, with the placement of the groups around it, or null.</summary>
+    private static (DesignLayer Layer, Placement Parent)? FindLayer(GaugeDesign design, int id) =>
+        id <= 0 ? null : FindLayer(design, design.Layers, Placement.Identity, id);
+
+    private static (DesignLayer Layer, Placement Parent)? FindLayer(GaugeDesign design, List<DesignLayer> layers, Placement parent, int id)
+    {
+        foreach (var layer in layers) {
+            if (layer.Id == id) {
+                return (layer, parent);
+            }
+
+            if (layer.Kind == LayerKind.Group && FindLayer(design, layer.Children, parent.Then(layer.Placement()), id) is { } found) {
+                return found;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>One frame of an animation, placed inside <paramref name="at"/> (its layer, or the animation's centre).</summary>
@@ -89,7 +135,7 @@ internal static class DesignRenderer
 
     /// <summary>The box around visible layers placed inside <paramref name="parent"/>, or null if none resolves.</summary>
     private static ArtBox? LayersBounds(GaugeDesign design, List<DesignLayer> layers, Placement parent,
-        GameTextureCache textures, bool pulses)
+        GameTextureCache textures, bool pulses, IDesignState? state = null)
     {
         ArtBox? bounds = null;
         foreach (var layer in layers) {
@@ -97,9 +143,7 @@ internal static class DesignRenderer
                 continue;
             }
 
-            var box = layer.Kind == LayerKind.Group
-                ? LayersBounds(design, layer.Children, parent.Then(layer.Placement()), textures, pulses)
-                : LayerQuad(design, layer, parent, textures)?.Bounds;
+            var box = LayerQuad(design, layer, parent, textures, state, pulses)?.Bounds;
             if (box is { } b) {
                 // An exploding pulse grows the layer by up to its gap on each side.
                 var margin = pulses ? layer.PulseReach() * parent.Scale : 0f;
@@ -118,29 +162,48 @@ internal static class DesignRenderer
     /// A layer's outline in gauge units, unpulsed and uncropped, or null if its part isn't known. An animation's is the
     /// box around all its frames, so it doesn't change size as it plays.
     /// </summary>
-    public static LayerQuad? LayerQuad(GaugeDesign design, DesignLayer layer, Placement parent, GameTextureCache textures)
+    /// <remarks>
+    /// A layer following a fill edge is where the <paramref name="state"/>'s level puts it; without a state, its box
+    /// covers its whole travel (empty to full), so the overlay doesn't change size as the level moves.
+    /// </remarks>
+    public static LayerQuad? LayerQuad(GaugeDesign design, DesignLayer layer, Placement parent, GameTextureCache textures,
+        IDesignState? state = null) => LayerQuad(design, layer, parent, textures, state, pulses: false);
+
+    private static LayerQuad? LayerQuad(GaugeDesign design, DesignLayer layer, Placement parent, GameTextureCache textures,
+        IDesignState? state, bool pulses)
+    {
+        if (layer.Follow == LayerFollow.FillEdge && state is null) {
+            var empty = PlacedQuad(design, layer, parent, textures, Place(design, layer, parent, textures, null, 0f), null, pulses);
+            var full = PlacedQuad(design, layer, parent, textures, Place(design, layer, parent, textures, null, 1f), null, pulses);
+            return empty is { } e && full is { } f ? BoxQuad(e.Bounds.Union(f.Bounds)) : empty ?? full;
+        }
+
+        return PlacedQuad(design, layer, parent, textures, Place(design, layer, parent, textures, state), state, pulses);
+    }
+
+    /// <summary>A layer's outline once its placement (<paramref name="at"/>, followers already moved) is known.</summary>
+    private static LayerQuad? PlacedQuad(GaugeDesign design, DesignLayer layer, Placement parent, GameTextureCache textures,
+        Placement at, IDesignState? state, bool pulses)
     {
         switch (layer.Kind) {
             case LayerKind.Text: {
                 var h = layer.TextSize * layer.Scale * parent.Scale;
                 var size = new Vector2(h * TextWidthPerHeight, h);
-                return LayerGeometry.Quad(parent.ToWorld(layer.Position), size, 1f, 0f, false, false, Vector2.Zero, Vector2.One);
+                return LayerGeometry.Quad(at.Centre, size, 1f, 0f, false, false, Vector2.Zero, Vector2.One);
             }
 
             case LayerKind.Group:
                 // The box around its layers (shown or hidden by their conditions), so it can be picked and dragged.
-                return LayersBounds(design, layer.Children, parent.Then(layer.Placement()), textures, pulses: false) is { } b
-                    ? BoxQuad(b)
-                    : null;
+                return LayersBounds(design, layer.Children, at, textures, pulses, state) is { } b ? BoxQuad(b) : null;
 
             case LayerKind.Animation:
                 return design.AnimationById(layer.Animation) is { } animation &&
-                       AnimationBounds(animation, parent.Then(layer.Placement()), textures) is { } box
+                       AnimationBounds(animation, at, textures) is { } box
                     ? BoxQuad(box)
                     : null;
 
             default:
-                return PartQuad(layer.Uld, layer.List, layer.Part, parent.Then(layer.Placement()), textures);
+                return PartQuad(layer.Uld, layer.List, layer.Part, at, textures);
         }
     }
 
@@ -166,11 +229,11 @@ internal static class DesignRenderer
     /// into groups), or null. Inside a group it is the layer under the point, not the group; a hidden or locked group
     /// hides or locks its layers too.
     /// </summary>
-    public static int[]? HitTest(GaugeDesign design, GameTextureCache textures, Vector2 point) =>
-        HitTest(design, design.Layers, Placement.Identity, textures, point);
+    public static int[]? HitTest(GaugeDesign design, GameTextureCache textures, Vector2 point, IDesignState? state = null) =>
+        HitTest(design, design.Layers, Placement.Identity, textures, point, state);
 
     private static int[]? HitTest(GaugeDesign design, List<DesignLayer> layers, Placement parent, GameTextureCache textures,
-        Vector2 point)
+        Vector2 point, IDesignState? state)
     {
         for (var i = layers.Count - 1; i >= 0; i--) {
             var layer = layers[i];
@@ -179,14 +242,14 @@ internal static class DesignRenderer
             }
 
             if (layer.Kind == LayerKind.Group) {
-                if (HitTest(design, layer.Children, parent.Then(layer.Placement()), textures, point) is { } inner) {
+                if (HitTest(design, layer.Children, Place(design, layer, parent, textures, state), textures, point, state) is { } inner) {
                     return [i, .. inner];
                 }
 
                 continue;
             }
 
-            if (LayerQuad(design, layer, parent, textures) is { } quad && quad.Contains(point)) {
+            if (LayerQuad(design, layer, parent, textures, state) is { } quad && quad.Contains(point)) {
                 return [i];
             }
         }
