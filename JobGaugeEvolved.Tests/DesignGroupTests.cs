@@ -41,6 +41,7 @@ public class DesignGroupTests
     public void GroupsSurviveCopyAndPaste()
     {
         var design = Nested();
+        design.Sanitize();   // as the designer always has it (layers get their ids)
         var back = GaugeDesign.FromJson(design.ToJson());
         Assert.NotNull(back);
         Assert.Equal(design.ToJson(), back!.ToJson());

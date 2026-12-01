@@ -82,6 +82,15 @@ public readonly record struct Placement(Vector2 Centre, float Scale, float Rotat
 /// <summary>Where a design layer lands. Only uses the BCL, so it is unit-tested.</summary>
 internal static class LayerGeometry
 {
+    /// <summary>
+    /// The middle of a part's fill line: the top edge of what is left when <paramref name="fill"/> (0 to 1) of it shows,
+    /// filling from the bottom, as the crop in <see cref="Quad(Placement, Vector2, Vector2, Vector2, float)"/> leaves it.
+    /// Flips don't move it: they only mirror the texture inside the same quad.
+    /// </summary>
+    public static Vector2 FillEdge(Placement at, Vector2 size, float fill) =>
+        (at with { FlipX = false, FlipY = false })
+            .ToWorld(new Vector2(0f, -size.Y / 2f + size.Y * (1f - Math.Clamp(fill, 0f, 1f))));
+
     /// <summary>A part of <paramref name="size"/> at a <see cref="Placement"/>.</summary>
     public static LayerQuad Quad(Placement at, Vector2 size, Vector2 uvMin, Vector2 uvMax, float cropTop = 0f) =>
         Quad(at.Centre, size, at.Scale, at.Rotation, at.FlipX, at.FlipY, uvMin, uvMax, cropTop);

@@ -97,6 +97,12 @@ internal sealed class DesignerWindow : Window
         (PulseMode.Opacity, "Opacity (fades in and out)"),
     ];
 
+    private static readonly (LayerFollow, string)[] Follows =
+    [
+        (LayerFollow.None, "Nothing (its own position)"),
+        (LayerFollow.FillEdge, "Top edge of a layer's fill level"),
+    ];
+
     private static readonly (TextSource, string)[] TextSources =
     [
         (TextSource.SerpentOffering, "Serpent Offering value"),
@@ -1479,7 +1485,7 @@ internal sealed class DesignerWindow : Window
 
         drawList.PushClipRect(min, max, true);
         DesignRenderer.Draw(drawList, Design, origin, zoom, state, gauges.Textures, gauges.Text, ImGui.GetTime(), showAll);
-        if (SelectedSlot is { } shown && DesignRenderer.LayerQuad(Design, shown.Layer, shown.Parent, gauges.Textures) is { } quad) {
+        if (SelectedSlot is { } shown && DesignRenderer.LayerQuad(Design, shown.Layer, shown.Parent, gauges.Textures, state) is { } quad) {
             var q = quad.Transform(origin, zoom);
             var colour = shown.Layer.Locked ? 0xA0A0A0A0u : shown.Layer.Kind == LayerKind.Group ? 0xFF60FF90u : 0xFF40D0FFu;
             drawList.AddQuad(q.TL, q.TR, q.BR, q.BL, colour, 1.5f);
@@ -1496,12 +1502,12 @@ internal sealed class DesignerWindow : Window
             // A selected group is dragged as a whole from anywhere inside its outline; otherwise the layer under the
             // mouse is picked, inside groups too.
             if (SelectedSlot is { Layer: { Kind: LayerKind.Group, Locked: false } } group &&
-                DesignRenderer.LayerQuad(Design, group.Layer, group.Parent, gauges.Textures) is { } outline &&
+                DesignRenderer.LayerQuad(Design, group.Layer, group.Parent, gauges.Textures, state) is { } outline &&
                 outline.Contains(units)) {
                 dragging = true;
             }
             else {
-                var hit = DesignRenderer.HitTest(Design, gauges.Textures, units);
+                var hit = DesignRenderer.HitTest(Design, gauges.Textures, units, state);
                 if (hit is not null) {
                     Select(hit);
                 }
@@ -1600,7 +1606,36 @@ internal sealed class DesignerWindow : Window
                            "and its place can't be changed here until it is unlocked.");
         // Released right after the place settings, so the rest stays editable on a locked layer.
         var locked = ImRaii.Disabled(layer.Locked);
-        changed |= ImGui.DragFloat2("Position", ref layer.Position, 0.5f, -5000f, 5000f, "%.1f");
+        changed |= Widgets.EnumCombo("Follow", ref layer.Follow, Follows);
+        if (layer.Follow == LayerFollow.FillEdge) {
+            Widgets.HelpMarker("Its centre sits on the middle of that layer's fill line (the top edge of what its fill " +
+                               "level leaves), moving as the level does; it isn't cut off itself. Position becomes an " +
+                               "offset from that point.");
+            var target = Design.LayerById(layer.FollowLayer);
+            using (var combo = ImRaii.Combo("Layer to follow", target?.Name ?? "(pick a layer)")) {
+                if (combo) {
+                    foreach (var candidate in Design.AllLayers()) {
+                        if (candidate.Kind != LayerKind.Part || ReferenceEquals(candidate, layer)) {
+                            continue;
+                        }
+
+                        var note = candidate.Fill == FillSource.None ? "  (no fill level)" : string.Empty;
+                        if (ImGui.Selectable($"{candidate.Name}  ({candidate.PartLabel()}){note}##follow{candidate.Id}",
+                                candidate.Id == layer.FollowLayer)) {
+                            layer.FollowLayer = candidate.Id;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+
+            if (target is { Fill: FillSource.None }) {
+                ImGui.TextColored(new Vector4(1f, 0.75f, 0.35f, 1f), "That layer has no fill level: it follows its top edge.");
+            }
+        }
+
+        changed |= ImGui.DragFloat2(layer.Follow == LayerFollow.FillEdge ? "Offset" : "Position", ref layer.Position, 0.5f,
+            -5000f, 5000f, "%.1f");
         changed |= ImGui.SliderFloat("Scale", ref layer.Scale, DesignLayer.MinScale, 4f, "%.2fx");
         if (layer.Kind is LayerKind.Part or LayerKind.Animation or LayerKind.Group) {
             changed |= ImGui.SliderFloat("Rotation", ref layer.Rotation, -180f, 180f, "%.0f°");
