@@ -76,7 +76,9 @@ at runtime (nothing from the game is shipped):
   position, scale, rotation and flips, show only while the group's "Show when" holds as well as their own, and hide
   or lock with it. Fold a group in the list; **Into group** and **Out of group** move a layer while keeping it where
   it is on screen. On the canvas a click picks the layer under the mouse, inside groups too; with a group selected,
-  dragging inside its outline moves the whole group.
+  dragging inside its outline moves the whole group. Scaling, rotating or flipping a group (or an animation layer)
+  does it around the middle of its layers (or frames), so it stays in place; parts and shapes turn around their own
+  centre.
 - Following a fill level: a layer's **Follow** can be "Top edge of a layer's fill level": its centre then sits on
   the middle of another layer's fill line (the top edge of what that layer's fill level leaves) and moves with it,
   without being cut off itself; its position becomes an offset from that point. For a surface or a glow riding on

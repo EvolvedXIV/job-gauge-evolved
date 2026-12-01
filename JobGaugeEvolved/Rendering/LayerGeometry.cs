@@ -83,6 +83,14 @@ public readonly record struct Placement(Vector2 Centre, float Scale, float Rotat
 internal static class LayerGeometry
 {
     /// <summary>
+    /// How far to move a layer, in its parent's frame, once its scale, rotation or flips have changed from
+    /// <paramref name="before"/> to <paramref name="after"/>, so that <paramref name="pivot"/> (a point in its own frame,
+    /// such as the middle of a group's layers) stays where it was: it turns, scales and flips in place around it.
+    /// </summary>
+    public static Vector2 KeepInPlace(Placement parent, Placement before, Placement after, Vector2 pivot) =>
+        parent.ToLocal(before.ToWorld(pivot)) - parent.ToLocal(after.ToWorld(pivot));
+
+    /// <summary>
     /// The middle of a part's fill line: the top edge of what is left when <paramref name="fill"/> (0 to 1) of it shows,
     /// filling from the bottom, as the crop in <see cref="Quad(Placement, Vector2, Vector2, Vector2, float)"/> leaves it.
     /// Flips don't move it: they only mirror the texture inside the same quad.
