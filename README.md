@@ -62,7 +62,8 @@ at runtime (nothing from the game is shipped):
   flip, and set each layer's opacity, additive blending, intensity, colour (its own, one of the gauge's colour
   settings by name, or whatever a blade or the centre is lit with right now), the state it shows in (each blade as
   recommended, flank or rear, the centre as flank or rear, the Serpent Offering below or at/above a value, a tribute
-  lit, Reawakened, …), whether it fills with the Serpent Offering and which glow it pulses with. Add text layers for
+  lit, Reawakened, …), whether it fills with the Serpent Offering, and its pulse: Nothing, Always (its own timing), or the blade or centre
+  glow's timing from the settings, either exploding (growing out and fading) or fading in and out (Opacity). Add text layers for
   the gauge value and the Reawaken timer. Double-click a layer to rename it; lock it (padlock) so clicks on the canvas
   go to the layers under it. **Undo** and **Redo** (Ctrl+Z, Ctrl+Y) go back and forth over the last 30 changes; a
   whole drag or slider move is one change.

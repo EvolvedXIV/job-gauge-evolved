@@ -103,12 +103,30 @@ public enum FillSource
     SerpentOffering,
 }
 
-/// <summary>Which glow's pulse a layer follows (it grows slightly and fades with each pulse).</summary>
+/// <summary>What a layer pulses with. New values go at the end: saved settings store the number.</summary>
 public enum PulseSource
 {
+    /// <summary>No pulse ("Nothing").</summary>
     None,
+
+    /// <summary>The blade and stone glow's timing (and its Pulse switch) from the gauge's settings.</summary>
     BladeGlow,
+
+    /// <summary>The centre glow's timing (and its Pulse switch).</summary>
     CentreGlow,
+
+    /// <summary>Always, on the layer's own timing (<see cref="DesignLayer.PulsePeriod"/>).</summary>
+    Always,
+}
+
+/// <summary>How a layer pulses.</summary>
+public enum PulseMode
+{
+    /// <summary>Grows outward by the gap and fades, like the gauge's glows.</summary>
+    Explode,
+
+    /// <summary>Fades in to full opacity and back out, a little faster in than out.</summary>
+    Opacity,
 }
 
 public enum TextSource
@@ -164,6 +182,11 @@ public sealed class DesignLayer
     public int Threshold = 50;
     public FillSource Fill = FillSource.None;
     public PulseSource Pulse = PulseSource.None;
+    public PulseMode PulseMode = PulseMode.Explode;
+
+    /// <summary>For <see cref="PulseSource.Always"/>: seconds per pulse, and how far it grows when exploding.</summary>
+    public float PulsePeriod = 2f;
+    public float PulseGap = 10f;
 
     public TextSource Text = TextSource.SerpentOffering;
 
@@ -186,6 +209,12 @@ public sealed class DesignLayer
     public LookValues Look() => new(Opacity, Additive, Intensity, Recolor, Colour, CustomColour, Saturation, Brightness);
 
     public Rendering.Placement Placement() => new(Position, Scale, Rotation, FlipX, FlipY);
+
+    public PulseSpec PulseSpec() => new(Pulse, PulseMode, PulsePeriod, PulseGap);
+
+    /// <summary>How far an exploding pulse can grow this layer, in gauge units (0 when it doesn't grow).</summary>
+    public float PulseReach() => Pulse == PulseSource.None || PulseMode != PulseMode.Explode ? 0f
+        : Pulse == PulseSource.Always ? PulseGap : GlowStyle.MaxGap;
 
     public void Sanitize()
     {
@@ -215,6 +244,13 @@ public sealed class DesignLayer
             Pulse = PulseSource.None;
         }
 
+        if (!Enum.IsDefined(PulseMode)) {
+            PulseMode = PulseMode.Explode;
+        }
+
+        PulsePeriod = Sane.Clamp(PulsePeriod, GlowStyle.MinPeriod, GlowStyle.MaxPeriod, 2f);
+        PulseGap = Sane.Clamp(PulseGap, 0f, GlowStyle.MaxGap, 10f);
+
         if (!Enum.IsDefined(Text)) {
             Text = TextSource.SerpentOffering;
         }
@@ -239,6 +275,12 @@ public sealed class DesignLayer
 
         static Vector2 Finite(Vector2 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) ? v : Vector2.Zero;
     }
+}
+
+/// <summary>A layer's pulse: what it follows, how it pulses, and its own timing for <see cref="PulseSource.Always"/>.</summary>
+public readonly record struct PulseSpec(PulseSource Source, PulseMode Mode, float Period, float Gap)
+{
+    public static readonly PulseSpec None = new(PulseSource.None, PulseMode.Explode, 2f, 10f);
 }
 
 /// <summary>How a part is drawn: opacity, blending, intensity and colour.</summary>

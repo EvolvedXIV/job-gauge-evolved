@@ -34,15 +34,15 @@ internal static class DesignRenderer
 
                 case LayerKind.Animation:
                     if (design.AnimationById(layer.Animation) is { } animation && animation.FrameAt(time) is var index and >= 0) {
-                        DrawFrame(drawList, animation, index, layer.Placement(), layer.Pulse, layer.Fill, origin, scale, state,
-                            textures, time);
+                        DrawFrame(drawList, animation, index, layer.Placement(), layer.PulseSpec(), layer.Fill, origin, scale,
+                            state, textures, time);
                     }
 
                     break;
 
                 default:
                     DrawPart(drawList, layer.Uld, layer.List, layer.Part, layer.HiRes, layer.Placement(), layer.Look(),
-                        layer.Pulse, layer.Fill, origin, scale, state, textures, time);
+                        layer.PulseSpec(), layer.Fill, origin, scale, state, textures, time);
                     break;
             }
         }
@@ -50,7 +50,7 @@ internal static class DesignRenderer
 
     /// <summary>One frame of an animation, placed inside <paramref name="at"/> (its layer, or the animation's centre).</summary>
     public static void DrawFrame(ImDrawListPtr drawList, DesignAnimation animation, int index, Placement at,
-        PulseSource pulse, FillSource fill, Vector2 origin, float scale, IDesignState state, GameTextureCache textures,
+        PulseSpec pulse, FillSource fill, Vector2 origin, float scale, IDesignState state, GameTextureCache textures,
         double time, float alpha = 1f)
     {
         if (index < 0 || index >= animation.Frames.Count) {
@@ -77,9 +77,9 @@ internal static class DesignRenderer
 
             var box = LayerBounds(design, layer, textures);
             if (box is { } b) {
-                if (layer.Pulse != PulseSource.None) {
-                    // A pulse grows the layer by up to the widest gap on each side.
-                    const float margin = GlowStyle.MaxGap;
+                // An exploding pulse grows the layer by up to its gap on each side.
+                var margin = layer.PulseReach();
+                if (margin > 0f) {
                     b = new ArtBox(b.X - margin, b.Y - margin, b.W + 2 * margin, b.H + 2 * margin);
                 }
 
@@ -158,7 +158,7 @@ internal static class DesignRenderer
         Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY);
 
     private static void DrawPart(ImDrawListPtr drawList, string uld, uint list, int index, bool hiRes, Placement at,
-        LookValues look, PulseSource pulseSource, FillSource fill, Vector2 origin, float scale, IDesignState state,
+        LookValues look, PulseSpec pulse, FillSource fill, Vector2 origin, float scale, IDesignState state,
         GameTextureCache textures, double time)
     {
         var colour = look.Colour == ColourSource.Custom ? new ColorSpec(look.CustomColour) : state.Colour(look.Colour);
@@ -168,8 +168,20 @@ internal static class DesignRenderer
         }
 
         var alpha = look.Opacity;
-        if (state.PulseStyle(pulseSource) is { } style) {
-            var (gap, strength) = GlowPulse.At(time, style.Period, style.Gap, style.Pulse);
+
+        // Always: the layer's own timing. A glow: its timing from the settings, if its pulse is on there.
+        var (pulsing, period, maxGap) = pulse.Source switch
+        {
+            PulseSource.Always => (true, pulse.Period, pulse.Gap),
+            PulseSource.None => (false, 0f, 0f),
+            _ => state.PulseStyle(pulse.Source) is { } style ? (style.Pulse, style.Period, style.Gap) : (false, 0f, 0f),
+        };
+
+        if (pulsing && pulse.Mode == PulseMode.Opacity) {
+            alpha *= GlowPulse.Fade(time, period);
+        }
+        else if (pulsing) {
+            var (gap, strength) = GlowPulse.At(time, period, maxGap, true);
             alpha *= strength;
             var radius = MathF.Max(part.Size.X, part.Size.Y) * at.Scale / 2f;
             if (radius > 0f) {

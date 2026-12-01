@@ -85,9 +85,16 @@ internal sealed class DesignerWindow : Window
 
     private static readonly (PulseSource, string)[] PulseSources =
     [
-        (PulseSource.None, "No"),
-        (PulseSource.BladeGlow, "Blade and stone glow"),
-        (PulseSource.CentreGlow, "Centre glow"),
+        (PulseSource.None, "Nothing"),
+        (PulseSource.Always, "Always (its own timing)"),
+        (PulseSource.BladeGlow, "Blade and stone glow (its settings)"),
+        (PulseSource.CentreGlow, "Centre glow (its settings)"),
+    ];
+
+    private static readonly (PulseMode, string)[] PulseModes =
+    [
+        (PulseMode.Explode, "Explode (grows out and fades)"),
+        (PulseMode.Opacity, "Opacity (fades in and out)"),
     ];
 
     private static readonly (TextSource, string)[] TextSources =
@@ -461,11 +468,11 @@ internal sealed class DesignerWindow : Window
         var state = PreviewState();
         drawList.PushClipRect(min, max, true);
         if (!playing && onionSkin && frames > 1 && selectedFrame >= 0) {
-            DesignRenderer.DrawFrame(drawList, animation, (selectedFrame - 1 + frames) % frames, centre, PulseSource.None,
+            DesignRenderer.DrawFrame(drawList, animation, (selectedFrame - 1 + frames) % frames, centre, PulseSpec.None,
                 FillSource.None, origin, zoom, state, gauges.Textures, time, alpha: 0.35f);
         }
 
-        DesignRenderer.DrawFrame(drawList, animation, shown, centre, PulseSource.None, FillSource.None, origin, zoom, state,
+        DesignRenderer.DrawFrame(drawList, animation, shown, centre, PulseSpec.None, FillSource.None, origin, zoom, state,
             gauges.Textures, time);
         if (!playing && SelectedFrame is { } frame && DesignRenderer.FrameQuad(frame, centre, gauges.Textures) is { } quad) {
             var q = quad.Transform(origin, zoom);
@@ -1351,6 +1358,18 @@ internal sealed class DesignerWindow : Window
         if (layer.Kind is LayerKind.Part or LayerKind.Animation) {
             changed |= Widgets.EnumCombo("Fill level", ref layer.Fill, FillSources);
             changed |= Widgets.EnumCombo("Pulse with", ref layer.Pulse, PulseSources);
+            Widgets.HelpMarker("Always pulses on the timing below. The glows follow the timing (and the Pulse switch) " +
+                               "of that glow in the gauge's settings.");
+            if (layer.Pulse != PulseSource.None) {
+                changed |= Widgets.EnumCombo("Pulse mode", ref layer.PulseMode, PulseModes);
+            }
+
+            if (layer.Pulse == PulseSource.Always) {
+                changed |= ImGui.SliderFloat("Seconds per pulse", ref layer.PulsePeriod, GlowStyle.MinPeriod, GlowStyle.MaxPeriod, "%.1f s");
+                if (layer.PulseMode == PulseMode.Explode) {
+                    changed |= ImGui.SliderFloat("Grows by", ref layer.PulseGap, 0f, GlowStyle.MaxGap, "%.0f px");
+                }
+            }
         }
 
         if (layer.Kind == LayerKind.Part) {

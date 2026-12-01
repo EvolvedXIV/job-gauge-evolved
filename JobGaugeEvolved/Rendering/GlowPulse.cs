@@ -50,4 +50,23 @@ internal static class GlowPulse
         (gap, gap + width * Peak, gap + width);
 
     public const float Peak = 0.3f;
+
+    /// <summary>For <see cref="Fade"/>: the share of a pulse spent fading in; the rest fades out, a little slower.</summary>
+    public const float FadeRise = 0.4f;
+
+    /// <summary>
+    /// A pulse of opacity only: 0 to 1 (eased) over the first <see cref="FadeRise"/> of each period, then back to 0
+    /// over the rest.
+    /// </summary>
+    public static float Fade(double seconds, float period)
+    {
+        if (period <= 0f || !double.IsFinite(seconds)) {
+            return 1f;
+        }
+
+        var t = (float)(seconds / period - Math.Floor(seconds / period));
+        return t < FadeRise ? Smooth(t / FadeRise) : 1f - Smooth((t - FadeRise) / (1f - FadeRise));
+
+        static float Smooth(float x) => x * x * (3f - 2f * x);
+    }
 }
