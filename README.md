@@ -153,8 +153,8 @@ There are two channels:
   change, so only players who opted in get it, and only while it is newer than the stable version. Stable builds
   never contain the testing tools.
 
-1. Bump `<Version>` in `JobGaugeEvolved/JobGaugeEvolved.csproj` and push. A testing version must be newer than the
-   current stable one.
+1. Bump `<Version>` in `JobGaugeEvolved/JobGaugeEvolved.csproj` and push: the last number for small changes
+   (0.3.4.0 → 0.3.4.1), the third for new features. A testing version must be newer than the current stable one.
 2. Then either:
    - run the **Release** workflow (GitHub → Actions → Release → Run workflow, on the default branch) and pick the
      channel. It builds and tests the plugin, publishes the GitHub release here with `JobGaugeEvolved.zip`, and
