@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using JobGaugeEvolved.Configuration;
@@ -17,32 +18,48 @@ internal static class DesignRenderer
     /// <param name="scale">Screen pixels per gauge unit.</param>
     /// <param name="ignoreConditions">Draw every visible layer, whatever its condition (the designer's "show all").</param>
     public static void Draw(ImDrawListPtr drawList, GaugeDesign design, Vector2 origin, float scale, IDesignState state,
-        GameTextureCache textures, GaugeText? text, double time, bool ignoreConditions = false)
+        GameTextureCache textures, GaugeText? text, double time, bool ignoreConditions = false) =>
+        DrawLayers(drawList, design, design.Layers, Placement.Identity, origin, scale, state, textures, text, time,
+            ignoreConditions);
+
+    /// <summary>
+    /// Layers placed inside <paramref name="parent"/> (a group's place, or nothing at the top). A group's layers show
+    /// only while the group is shown and its condition holds, and each still needs its own condition too.
+    /// </summary>
+    private static void DrawLayers(ImDrawListPtr drawList, GaugeDesign design, List<DesignLayer> layers, Placement parent,
+        Vector2 origin, float scale, IDesignState state, GameTextureCache textures, GaugeText? text, double time,
+        bool ignoreConditions)
     {
-        foreach (var layer in design.Layers) {
+        foreach (var layer in layers) {
             if (!layer.Visible || (!ignoreConditions && !state.Test(layer.ShowWhen, layer.Index, layer.Threshold))) {
                 continue;
             }
 
             switch (layer.Kind) {
+                case LayerKind.Group:
+                    DrawLayers(drawList, design, layer.Children, parent.Then(layer.Placement()), origin, scale, state,
+                        textures, text, time, ignoreConditions);
+                    break;
+
                 case LayerKind.Text:
                     if (text != null && state.Text(layer.Text) is { Length: > 0 } value) {
-                        text.Draw(drawList, value, origin + layer.Position * scale, layer.TextSize * layer.Scale * scale);
+                        text.Draw(drawList, value, origin + parent.ToWorld(layer.Position) * scale,
+                            layer.TextSize * layer.Scale * parent.Scale * scale);
                     }
 
                     break;
 
                 case LayerKind.Animation:
                     if (design.AnimationById(layer.Animation) is { } animation && animation.FrameAt(time) is var index and >= 0) {
-                        DrawFrame(drawList, animation, index, layer.Placement(), layer.PulseSpec(), layer.Fill, origin, scale,
-                            state, textures, time);
+                        DrawFrame(drawList, animation, index, parent.Then(layer.Placement()), layer.PulseSpec(), layer.Fill,
+                            origin, scale, state, textures, time);
                     }
 
                     break;
 
                 default:
-                    DrawPart(drawList, layer.Uld, layer.List, layer.Part, layer.HiRes, layer.Placement(), layer.Look(),
-                        layer.PulseSpec(), layer.Fill, origin, scale, state, textures, time);
+                    DrawPart(drawList, layer.Uld, layer.List, layer.Part, layer.HiRes, parent.Then(layer.Placement()),
+                        layer.Look(), layer.PulseSpec(), layer.Fill, origin, scale, state, textures, time);
                     break;
             }
         }
@@ -67,18 +84,25 @@ internal static class DesignRenderer
         at.Then(frame.Offset, frame.Scale, frame.Rotation, frame.FlipX, frame.FlipY);
 
     /// <summary>Everything the design can draw, in gauge units, with room for pulses.</summary>
-    public static ArtBox Bounds(GaugeDesign design, GameTextureCache textures)
+    public static ArtBox Bounds(GaugeDesign design, GameTextureCache textures) =>
+        LayersBounds(design, design.Layers, Placement.Identity, textures, pulses: true) ?? EmptyBounds;
+
+    /// <summary>The box around visible layers placed inside <paramref name="parent"/>, or null if none resolves.</summary>
+    private static ArtBox? LayersBounds(GaugeDesign design, List<DesignLayer> layers, Placement parent,
+        GameTextureCache textures, bool pulses)
     {
         ArtBox? bounds = null;
-        foreach (var layer in design.Layers) {
+        foreach (var layer in layers) {
             if (!layer.Visible) {
                 continue;
             }
 
-            var box = LayerBounds(design, layer, textures);
+            var box = layer.Kind == LayerKind.Group
+                ? LayersBounds(design, layer.Children, parent.Then(layer.Placement()), textures, pulses)
+                : LayerQuad(design, layer, parent, textures)?.Bounds;
             if (box is { } b) {
                 // An exploding pulse grows the layer by up to its gap on each side.
-                var margin = layer.PulseReach();
+                var margin = pulses ? layer.PulseReach() * parent.Scale : 0f;
                 if (margin > 0f) {
                     b = new ArtBox(b.X - margin, b.Y - margin, b.W + 2 * margin, b.H + 2 * margin);
                 }
@@ -87,34 +111,36 @@ internal static class DesignRenderer
             }
         }
 
-        return bounds ?? EmptyBounds;
+        return bounds;
     }
-
-    /// <summary>A layer's box in gauge units (rotated parts: their bounding box), or null if its part isn't known.</summary>
-    public static ArtBox? LayerBounds(GaugeDesign design, DesignLayer layer, GameTextureCache textures) =>
-        LayerQuad(design, layer, textures) is { } quad ? quad.Bounds : null;
 
     /// <summary>
     /// A layer's outline in gauge units, unpulsed and uncropped, or null if its part isn't known. An animation's is the
     /// box around all its frames, so it doesn't change size as it plays.
     /// </summary>
-    public static LayerQuad? LayerQuad(GaugeDesign design, DesignLayer layer, GameTextureCache textures)
+    public static LayerQuad? LayerQuad(GaugeDesign design, DesignLayer layer, Placement parent, GameTextureCache textures)
     {
         switch (layer.Kind) {
             case LayerKind.Text: {
-                var h = layer.TextSize * layer.Scale;
+                var h = layer.TextSize * layer.Scale * parent.Scale;
                 var size = new Vector2(h * TextWidthPerHeight, h);
-                return LayerGeometry.Quad(layer.Position, size, 1f, 0f, false, false, Vector2.Zero, Vector2.One);
+                return LayerGeometry.Quad(parent.ToWorld(layer.Position), size, 1f, 0f, false, false, Vector2.Zero, Vector2.One);
             }
+
+            case LayerKind.Group:
+                // The box around its layers (shown or hidden by their conditions), so it can be picked and dragged.
+                return LayersBounds(design, layer.Children, parent.Then(layer.Placement()), textures, pulses: false) is { } b
+                    ? BoxQuad(b)
+                    : null;
 
             case LayerKind.Animation:
                 return design.AnimationById(layer.Animation) is { } animation &&
-                       AnimationBounds(animation, layer.Placement(), textures) is { } box
+                       AnimationBounds(animation, parent.Then(layer.Placement()), textures) is { } box
                     ? BoxQuad(box)
                     : null;
 
             default:
-                return PartQuad(layer.Uld, layer.List, layer.Part, layer.Placement(), textures);
+                return PartQuad(layer.Uld, layer.List, layer.Part, parent.Then(layer.Placement()), textures);
         }
     }
 
@@ -135,17 +161,37 @@ internal static class DesignRenderer
     public static LayerQuad? FrameQuad(AnimationFrame frame, Placement at, GameTextureCache textures) =>
         PartQuad(frame.Uld, frame.List, frame.Part, FramePlacement(at, frame), textures);
 
-    /// <summary>The front-most visible, unlocked layer under a point in gauge units, or -1.</summary>
-    public static int HitTest(GaugeDesign design, GameTextureCache textures, Vector2 point)
+    /// <summary>
+    /// The front-most visible, unlocked layer under a point in gauge units, as its path (indices from the top list
+    /// into groups), or null. Inside a group it is the layer under the point, not the group; a hidden or locked group
+    /// hides or locks its layers too.
+    /// </summary>
+    public static int[]? HitTest(GaugeDesign design, GameTextureCache textures, Vector2 point) =>
+        HitTest(design, design.Layers, Placement.Identity, textures, point);
+
+    private static int[]? HitTest(GaugeDesign design, List<DesignLayer> layers, Placement parent, GameTextureCache textures,
+        Vector2 point)
     {
-        for (var i = design.Layers.Count - 1; i >= 0; i--) {
-            var layer = design.Layers[i];
-            if (layer.Visible && !layer.Locked && LayerQuad(design, layer, textures) is { } quad && quad.Contains(point)) {
-                return i;
+        for (var i = layers.Count - 1; i >= 0; i--) {
+            var layer = layers[i];
+            if (!layer.Visible || layer.Locked) {
+                continue;
+            }
+
+            if (layer.Kind == LayerKind.Group) {
+                if (HitTest(design, layer.Children, parent.Then(layer.Placement()), textures, point) is { } inner) {
+                    return [i, .. inner];
+                }
+
+                continue;
+            }
+
+            if (LayerQuad(design, layer, parent, textures) is { } quad && quad.Contains(point)) {
+                return [i];
             }
         }
 
-        return -1;
+        return null;
     }
 
     private static LayerQuad? PartQuad(string uld, uint list, int part, Placement at, GameTextureCache textures) =>

@@ -18,6 +18,12 @@ public enum LayerKind
 
     /// <summary>One of the design's animations, by its <see cref="DesignAnimation.Id"/>.</summary>
     Animation,
+
+    /// <summary>
+    /// Layers kept together (<see cref="DesignLayer.Children"/>): they move with the group's place, show only while the
+    /// group's condition holds (as well as their own), and hide or lock with it.
+    /// </summary>
+    Group,
 }
 
 /// <summary>
@@ -196,6 +202,15 @@ public sealed class DesignLayer
     /// <summary>For <see cref="LayerKind.Animation"/>: the animation's <see cref="DesignAnimation.Id"/>.</summary>
     public int Animation;
 
+    /// <summary>For <see cref="LayerKind.Group"/>: its layers, drawn in order (the first at the back).</summary>
+    public List<DesignLayer> Children = new();
+
+    /// <summary>For <see cref="LayerKind.Group"/>: folded in the designer's list.</summary>
+    public bool Collapsed;
+
+    /// <summary>Groups inside groups go at most this deep.</summary>
+    public const int MaxDepth = 8;
+
     public const float MinScale = 0.05f;
     public const float MaxScale = 8f;
     public const float MaxIntensity = 4f;
@@ -203,7 +218,23 @@ public sealed class DesignLayer
     /// <summary>"list.index" of the part, as the texture explorer shows it.</summary>
     public string PartLabel() => $"{List}.{Part}";
 
-    public DesignLayer Clone() => (DesignLayer)MemberwiseClone();
+    public DesignLayer Clone()
+    {
+        var copy = (DesignLayer)MemberwiseClone();
+        copy.Children = Children.ConvertAll(c => c.Clone());
+        return copy;
+    }
+
+    /// <summary>This layer and, for a group, every layer inside it, at any depth.</summary>
+    public IEnumerable<DesignLayer> SelfAndDescendants()
+    {
+        yield return this;
+        foreach (var child in Children) {
+            foreach (var layer in child.SelfAndDescendants()) {
+                yield return layer;
+            }
+        }
+    }
 
     /// <summary>The layer's look (part layers keep it in their own fields, as saved designs do).</summary>
     public LookValues Look() => new(Opacity, Additive, Intensity, Recolor, Colour, CustomColour, Saturation, Brightness);
@@ -216,10 +247,24 @@ public sealed class DesignLayer
     public float PulseReach() => Pulse == PulseSource.None || PulseMode != PulseMode.Explode ? 0f
         : Pulse == PulseSource.Always ? PulseGap : GlowStyle.MaxGap;
 
-    public void Sanitize()
+    public void Sanitize() => Sanitize(0);
+
+    private void Sanitize(int depth)
     {
         Name ??= "Layer";
         Uld ??= string.Empty;
+
+        // Only groups hold layers, and not deeper than MaxDepth.
+        Children ??= new List<DesignLayer>();
+        Children.RemoveAll(c => c is null);
+        if (Kind != LayerKind.Group || depth >= MaxDepth) {
+            Children.Clear();
+        }
+
+        foreach (var child in Children) {
+            child.Sanitize(depth + 1);
+        }
+
         if (!Enum.IsDefined(Kind)) {
             Kind = LayerKind.Part;
         }
@@ -475,6 +520,9 @@ public sealed class GaugeDesign
             }
         }
     }
+
+    /// <summary>Every layer, including those inside groups.</summary>
+    public IEnumerable<DesignLayer> AllLayers() => Layers.SelectMany(l => l.SelfAndDescendants());
 
     /// <summary>The animation a layer refers to, or null.</summary>
     public DesignAnimation? AnimationById(int id) => Animations.Find(a => a.Id == id);

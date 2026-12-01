@@ -37,7 +37,9 @@ tested); new `LayerCondition`/`ColourSource` values go at the end, since saved s
 designs are files in the plugin's config folder (`Configuration/DesignLibrary.cs`, tested): `designs/<Job>/<name>.json`.
 Animations (`DesignAnimation`: frames of parts, a frame rate, a shared look and per-frame looks, tested) are drawn by
 `DesignRenderer.DrawFrame` for layers of kind `Animation`, which refer to them by `Id`; a frame's place is composed
-with its layer's by `Placement.Then` (tested).
+with its layer's by `Placement.Then` (tested). Groups are layers of kind `Group` holding `Children` (at most
+`DesignLayer.MaxDepth` deep); the renderer, bounds and hit-testing walk into them with the groups' placements, and the
+designer selects layers by path (`LayerSlot`). `Placement.Relative` keeps a layer in place when it moves in or out.
 `Rendering/GameTextureCache.cs` resolves parts and builds recoloured copies (`Rendering/Recolor.cs`, tested: colourise,
 hue shift) by reading the texture back and creating a new one.
 
