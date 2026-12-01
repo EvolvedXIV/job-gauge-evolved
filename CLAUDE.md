@@ -35,6 +35,9 @@ Gauge designs (`Configuration/GaugeDesign.cs`: layers of ULD parts and text, tes
 gauge's `UseDesign` is on. A gauge tells a design its state through `Rendering/IDesignState.cs` (Viper: `Gauges/Viper/ViperDesignState.cs`,
 tested); new `LayerCondition`/`ColourSource` values go at the end, since saved settings store their numbers. Named
 designs are files in the plugin's config folder (`Configuration/DesignLibrary.cs`, tested): `designs/<Job>/<name>.json`.
+Animations (`DesignAnimation`: frames of parts, a frame rate, a shared look and per-frame looks, tested) are drawn by
+`DesignRenderer.DrawFrame` for layers of kind `Animation`, which refer to them by `Id`; a frame's place is composed
+with its layer's by `Placement.Then` (tested).
 `Rendering/GameTextureCache.cs` resolves parts and builds recoloured copies (`Rendering/Recolor.cs`, tested: colourise,
 hue shift) by reading the texture back and creating a new one.
 

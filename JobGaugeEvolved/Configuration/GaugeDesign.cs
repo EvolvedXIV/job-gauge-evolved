@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -14,6 +15,9 @@ public enum LayerKind
 
     /// <summary>A number from the gauge (its value, a timer).</summary>
     Text,
+
+    /// <summary>One of the design's animations, by its <see cref="DesignAnimation.Id"/>.</summary>
+    Animation,
 }
 
 /// <summary>
@@ -99,12 +103,30 @@ public enum FillSource
     SerpentOffering,
 }
 
-/// <summary>Which glow's pulse a layer follows (it grows slightly and fades with each pulse).</summary>
+/// <summary>What a layer pulses with. New values go at the end: saved settings store the number.</summary>
 public enum PulseSource
 {
+    /// <summary>No pulse ("Nothing").</summary>
     None,
+
+    /// <summary>The blade and stone glow's timing (and its Pulse switch) from the gauge's settings.</summary>
     BladeGlow,
+
+    /// <summary>The centre glow's timing (and its Pulse switch).</summary>
     CentreGlow,
+
+    /// <summary>Always, on the layer's own timing (<see cref="DesignLayer.PulsePeriod"/>).</summary>
+    Always,
+}
+
+/// <summary>How a layer pulses.</summary>
+public enum PulseMode
+{
+    /// <summary>Grows outward by the gap and fades, like the gauge's glows.</summary>
+    Explode,
+
+    /// <summary>Fades in to full opacity and back out, a little faster in than out.</summary>
+    Opacity,
 }
 
 public enum TextSource
@@ -160,11 +182,19 @@ public sealed class DesignLayer
     public int Threshold = 50;
     public FillSource Fill = FillSource.None;
     public PulseSource Pulse = PulseSource.None;
+    public PulseMode PulseMode = PulseMode.Explode;
+
+    /// <summary>For <see cref="PulseSource.Always"/>: seconds per pulse, and how far it grows when exploding.</summary>
+    public float PulsePeriod = 2f;
+    public float PulseGap = 10f;
 
     public TextSource Text = TextSource.SerpentOffering;
 
     /// <summary>Text height in gauge units.</summary>
     public float TextSize = 18f;
+
+    /// <summary>For <see cref="LayerKind.Animation"/>: the animation's <see cref="DesignAnimation.Id"/>.</summary>
+    public int Animation;
 
     public const float MinScale = 0.05f;
     public const float MaxScale = 8f;
@@ -174,6 +204,17 @@ public sealed class DesignLayer
     public string PartLabel() => $"{List}.{Part}";
 
     public DesignLayer Clone() => (DesignLayer)MemberwiseClone();
+
+    /// <summary>The layer's look (part layers keep it in their own fields, as saved designs do).</summary>
+    public LookValues Look() => new(Opacity, Additive, Intensity, Recolor, Colour, CustomColour, Saturation, Brightness);
+
+    public Rendering.Placement Placement() => new(Position, Scale, Rotation, FlipX, FlipY);
+
+    public PulseSpec PulseSpec() => new(Pulse, PulseMode, PulsePeriod, PulseGap);
+
+    /// <summary>How far an exploding pulse can grow this layer, in gauge units (0 when it doesn't grow).</summary>
+    public float PulseReach() => Pulse == PulseSource.None || PulseMode != PulseMode.Explode ? 0f
+        : Pulse == PulseSource.Always ? PulseGap : GlowStyle.MaxGap;
 
     public void Sanitize()
     {
@@ -203,6 +244,13 @@ public sealed class DesignLayer
             Pulse = PulseSource.None;
         }
 
+        if (!Enum.IsDefined(PulseMode)) {
+            PulseMode = PulseMode.Explode;
+        }
+
+        PulsePeriod = Sane.Clamp(PulsePeriod, GlowStyle.MinPeriod, GlowStyle.MaxPeriod, 2f);
+        PulseGap = Sane.Clamp(PulseGap, 0f, GlowStyle.MaxGap, 10f);
+
         if (!Enum.IsDefined(Text)) {
             Text = TextSource.SerpentOffering;
         }
@@ -229,6 +277,151 @@ public sealed class DesignLayer
     }
 }
 
+/// <summary>A layer's pulse: what it follows, how it pulses, and its own timing for <see cref="PulseSource.Always"/>.</summary>
+public readonly record struct PulseSpec(PulseSource Source, PulseMode Mode, float Period, float Gap)
+{
+    public static readonly PulseSpec None = new(PulseSource.None, PulseMode.Explode, 2f, 10f);
+}
+
+/// <summary>How a part is drawn: opacity, blending, intensity and colour.</summary>
+public readonly record struct LookValues(
+    float Opacity, bool Additive, float Intensity, RecolorMode Recolor, ColourSource Colour, Vector4 CustomColour,
+    float Saturation, float Brightness);
+
+/// <summary>A look kept on its own: an animation's shared look, or a frame's own.</summary>
+[Serializable]
+public sealed class LayerLook
+{
+    public float Opacity = 1f;
+    public bool Additive;
+    public float Intensity = 1f;
+    public RecolorMode Recolor = RecolorMode.None;
+    public ColourSource Colour = ColourSource.Custom;
+    public Vector4 CustomColour = Vector4.One;
+    public float Saturation = 1f;
+    public float Brightness = 1f;
+
+    public LookValues Values() => new(Opacity, Additive, Intensity, Recolor, Colour, CustomColour, Saturation, Brightness);
+
+    public LayerLook Clone() => (LayerLook)MemberwiseClone();
+
+    public void Sanitize()
+    {
+        Recolor = Enum.IsDefined(Recolor) ? Recolor : RecolorMode.None;
+        Colour = Enum.IsDefined(Colour) ? Colour : ColourSource.Custom;
+        Opacity = Sane.Clamp(Opacity, 0f, 1f, 1f);
+        Intensity = Sane.Clamp(Intensity, 0f, DesignLayer.MaxIntensity, 1f);
+        Saturation = Sane.Clamp(Saturation, 0f, 2f, 1f);
+        Brightness = Sane.Clamp(Brightness, 0f, 2f, 1f);
+        CustomColour = Sane.Colour(CustomColour);
+    }
+}
+
+/// <summary>One frame of an animation: a part, where it sits relative to the animation's centre, and its look.</summary>
+[Serializable]
+public sealed class AnimationFrame
+{
+    public string Uld = string.Empty;
+    public uint List;
+    public int Part;
+    public bool HiRes = true;
+
+    /// <summary>Relative to the animation's centre (the layer's position), in gauge units.</summary>
+    public Vector2 Offset;
+    public float Scale = 1f;
+    public float Rotation;
+    public bool FlipX;
+    public bool FlipY;
+
+    /// <summary>Use <see cref="Look"/> instead of the animation's shared look.</summary>
+    public bool OwnLook;
+    public LayerLook Look = new();
+
+    public string PartLabel() => $"{List}.{Part}";
+
+    public AnimationFrame Clone()
+    {
+        var copy = (AnimationFrame)MemberwiseClone();
+        copy.Look = Look.Clone();
+        return copy;
+    }
+
+    public void Sanitize()
+    {
+        Uld ??= string.Empty;
+        Part = Math.Max(0, Part);
+        Offset = Sane.Finite(Offset);
+        Scale = Sane.Clamp(Scale, DesignLayer.MinScale, DesignLayer.MaxScale, 1f);
+        Rotation = float.IsFinite(Rotation) ? Rotation % 360f : 0f;
+        Look ??= new LayerLook();
+        Look.Sanitize();
+    }
+}
+
+/// <summary>
+/// Parts that replace each other in turn at a frame rate, looping. Layers show it by its <see cref="Id"/>, with their
+/// own place and conditions; the look comes from here (shared, or a frame's own).
+/// </summary>
+[Serializable]
+public sealed class DesignAnimation
+{
+    public const float MinFrameRate = 0.5f;
+    public const float MaxFrameRate = 60f;
+
+    /// <summary>The number layers refer to it by; stays the same when it is renamed.</summary>
+    public int Id = 1;
+    public string Name = "Animation";
+    public float FrameRate = 12f;
+    public LayerLook Look = new();
+    public List<AnimationFrame> Frames = new();
+
+    /// <summary>"#id name", as the designer lists it.</summary>
+    public string Label() => $"#{Id} {Name}";
+
+    /// <summary>The frame shown at a time in seconds (looping), or -1 without frames.</summary>
+    public int FrameAt(double seconds)
+    {
+        if (Frames.Count == 0 || !double.IsFinite(seconds)) {
+            return Frames.Count == 0 ? -1 : 0;
+        }
+
+        var index = (long)Math.Floor(seconds * FrameRate) % Frames.Count;
+        return (int)(index < 0 ? index + Frames.Count : index);
+    }
+
+    public DesignAnimation Clone()
+    {
+        var copy = (DesignAnimation)MemberwiseClone();
+        copy.Look = Look.Clone();
+        copy.Frames = Frames.ConvertAll(f => f.Clone());
+        return copy;
+    }
+
+    public void Sanitize()
+    {
+        Name ??= "Animation";
+        FrameRate = Sane.Clamp(FrameRate, MinFrameRate, MaxFrameRate, 12f);
+        Look ??= new LayerLook();
+        Look.Sanitize();
+        Frames ??= new List<AnimationFrame>();
+        Frames.RemoveAll(f => f is null);
+        foreach (var frame in Frames) {
+            frame.Sanitize();
+        }
+    }
+}
+
+internal static class Sane
+{
+    public static float Clamp(float value, float min, float max, float fallback) =>
+        float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
+
+    public static Vector2 Finite(Vector2 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) ? v : Vector2.Zero;
+
+    public static Vector4 Colour(Vector4 c) =>
+        float.IsFinite(c.X + c.Y + c.Z + c.W) ? Vector4.Clamp(c, Vector4.Zero, Vector4.One) : Vector4.One;
+}
+
 /// <summary>
 /// A gauge made of game texture parts (and text), composed in the gauge designer. Only part references and numbers:
 /// the textures are read from the player's game install, so no game art is ever shipped. Layers draw in list order,
@@ -242,6 +435,7 @@ public sealed class GaugeDesign
     public int Version = CurrentVersion;
     public string Name = "Design";
     public List<DesignLayer> Layers = new();
+    public List<DesignAnimation> Animations = new();
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -256,6 +450,7 @@ public sealed class GaugeDesign
     {
         var copy = (GaugeDesign)MemberwiseClone();
         copy.Layers = Layers.ConvertAll(l => l.Clone());
+        copy.Animations = Animations.ConvertAll(a => a.Clone());
         return copy;
     }
 
@@ -267,7 +462,25 @@ public sealed class GaugeDesign
         foreach (var layer in Layers) {
             layer.Sanitize();
         }
+
+        // Animations: each needs its own positive id, as layers refer to it by that.
+        Animations ??= new List<DesignAnimation>();
+        Animations.RemoveAll(a => a is null);
+        var used = new HashSet<int>();
+        foreach (var animation in Animations) {
+            animation.Sanitize();
+            if (animation.Id <= 0 || !used.Add(animation.Id)) {
+                animation.Id = NextAnimationId();
+                used.Add(animation.Id);
+            }
+        }
     }
+
+    /// <summary>The animation a layer refers to, or null.</summary>
+    public DesignAnimation? AnimationById(int id) => Animations.Find(a => a.Id == id);
+
+    /// <summary>An id no animation uses yet.</summary>
+    public int NextAnimationId() => Animations.Count == 0 ? 1 : Animations.Max(a => a.Id) + 1;
 
     /// <summary>The design as text: one line to copy and send, or indented for a file.</summary>
     public string ToJson(bool indented = false) => JsonSerializer.Serialize(this, indented ? JsonIndented : Json);

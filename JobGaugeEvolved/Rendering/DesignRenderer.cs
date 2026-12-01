@@ -5,7 +5,7 @@ using JobGaugeEvolved.Configuration;
 
 namespace JobGaugeEvolved.Rendering;
 
-/// <summary>Draws a <see cref="GaugeDesign"/>: game texture parts and numbers, in gauge units.</summary>
+/// <summary>Draws a <see cref="GaugeDesign"/>: game texture parts, animations and numbers, in gauge units.</summary>
 internal static class DesignRenderer
 {
     private const float TextWidthPerHeight = 2.2f;
@@ -24,17 +24,47 @@ internal static class DesignRenderer
                 continue;
             }
 
-            if (layer.Kind == LayerKind.Text) {
-                if (text != null && state.Text(layer.Text) is { Length: > 0 } value) {
-                    text.Draw(drawList, value, origin + layer.Position * scale, layer.TextSize * layer.Scale * scale);
-                }
+            switch (layer.Kind) {
+                case LayerKind.Text:
+                    if (text != null && state.Text(layer.Text) is { Length: > 0 } value) {
+                        text.Draw(drawList, value, origin + layer.Position * scale, layer.TextSize * layer.Scale * scale);
+                    }
 
-                continue;
+                    break;
+
+                case LayerKind.Animation:
+                    if (design.AnimationById(layer.Animation) is { } animation && animation.FrameAt(time) is var index and >= 0) {
+                        DrawFrame(drawList, animation, index, layer.Placement(), layer.PulseSpec(), layer.Fill, origin, scale,
+                            state, textures, time);
+                    }
+
+                    break;
+
+                default:
+                    DrawPart(drawList, layer.Uld, layer.List, layer.Part, layer.HiRes, layer.Placement(), layer.Look(),
+                        layer.PulseSpec(), layer.Fill, origin, scale, state, textures, time);
+                    break;
             }
-
-            DrawPart(drawList, layer, origin, scale, state, textures, time);
         }
     }
+
+    /// <summary>One frame of an animation, placed inside <paramref name="at"/> (its layer, or the animation's centre).</summary>
+    public static void DrawFrame(ImDrawListPtr drawList, DesignAnimation animation, int index, Placement at,
+        PulseSpec pulse, FillSource fill, Vector2 origin, float scale, IDesignState state, GameTextureCache textures,
+        double time, float alpha = 1f)
+    {
+        if (index < 0 || index >= animation.Frames.Count) {
+            return;
+        }
+
+        var frame = animation.Frames[index];
+        var look = frame.OwnLook ? frame.Look.Values() : animation.Look.Values();
+        DrawPart(drawList, frame.Uld, frame.List, frame.Part, frame.HiRes, FramePlacement(at, frame),
+            look with { Opacity = look.Opacity * alpha }, pulse, fill, origin, scale, state, textures, time);
+    }
+
+    public static Placement FramePlacement(Placement at, AnimationFrame frame) =>
+        at.Then(frame.Offset, frame.Scale, frame.Rotation, frame.FlipX, frame.FlipY);
 
     /// <summary>Everything the design can draw, in gauge units, with room for pulses.</summary>
     public static ArtBox Bounds(GaugeDesign design, GameTextureCache textures)
@@ -45,11 +75,11 @@ internal static class DesignRenderer
                 continue;
             }
 
-            var box = LayerBounds(layer, textures);
+            var box = LayerBounds(design, layer, textures);
             if (box is { } b) {
-                if (layer.Pulse != PulseSource.None) {
-                    // A pulse grows the layer by up to the widest gap on each side.
-                    const float margin = GlowStyle.MaxGap;
+                // An exploding pulse grows the layer by up to its gap on each side.
+                var margin = layer.PulseReach();
+                if (margin > 0f) {
                     b = new ArtBox(b.X - margin, b.Y - margin, b.W + 2 * margin, b.H + 2 * margin);
                 }
 
@@ -61,32 +91,56 @@ internal static class DesignRenderer
     }
 
     /// <summary>A layer's box in gauge units (rotated parts: their bounding box), or null if its part isn't known.</summary>
-    public static ArtBox? LayerBounds(DesignLayer layer, GameTextureCache textures) =>
-        LayerQuad(layer, textures) is { } quad ? quad.Bounds : null;
+    public static ArtBox? LayerBounds(GaugeDesign design, DesignLayer layer, GameTextureCache textures) =>
+        LayerQuad(design, layer, textures) is { } quad ? quad.Bounds : null;
 
-    /// <summary>A layer's outline in gauge units, unpulsed and uncropped, or null if its part isn't known.</summary>
-    public static LayerQuad? LayerQuad(DesignLayer layer, GameTextureCache textures)
+    /// <summary>
+    /// A layer's outline in gauge units, unpulsed and uncropped, or null if its part isn't known. An animation's is the
+    /// box around all its frames, so it doesn't change size as it plays.
+    /// </summary>
+    public static LayerQuad? LayerQuad(GaugeDesign design, DesignLayer layer, GameTextureCache textures)
     {
-        if (layer.Kind == LayerKind.Text) {
-            var h = layer.TextSize * layer.Scale;
-            var size = new Vector2(h * TextWidthPerHeight, h);
-            return LayerGeometry.Quad(layer.Position, size, 1f, 0f, false, false, Vector2.Zero, Vector2.One);
-        }
+        switch (layer.Kind) {
+            case LayerKind.Text: {
+                var h = layer.TextSize * layer.Scale;
+                var size = new Vector2(h * TextWidthPerHeight, h);
+                return LayerGeometry.Quad(layer.Position, size, 1f, 0f, false, false, Vector2.Zero, Vector2.One);
+            }
 
-        if (!textures.TryGetPartSize(layer, out var partSize)) {
-            return null;
-        }
+            case LayerKind.Animation:
+                return design.AnimationById(layer.Animation) is { } animation &&
+                       AnimationBounds(animation, layer.Placement(), textures) is { } box
+                    ? BoxQuad(box)
+                    : null;
 
-        return LayerGeometry.Quad(layer.Position, partSize, layer.Scale, layer.Rotation, layer.FlipX, layer.FlipY,
-            Vector2.Zero, Vector2.One);
+            default:
+                return PartQuad(layer.Uld, layer.List, layer.Part, layer.Placement(), textures);
+        }
     }
+
+    /// <summary>The box around all of an animation's frames placed at <paramref name="at"/>, or null if none resolves.</summary>
+    public static ArtBox? AnimationBounds(DesignAnimation animation, Placement at, GameTextureCache textures)
+    {
+        ArtBox? bounds = null;
+        foreach (var frame in animation.Frames) {
+            if (FrameQuad(frame, at, textures) is { } quad) {
+                bounds = bounds is { } u ? u.Union(quad.Bounds) : quad.Bounds;
+            }
+        }
+
+        return bounds;
+    }
+
+    /// <summary>A frame's outline at its place inside <paramref name="at"/>, or null if its part isn't known.</summary>
+    public static LayerQuad? FrameQuad(AnimationFrame frame, Placement at, GameTextureCache textures) =>
+        PartQuad(frame.Uld, frame.List, frame.Part, FramePlacement(at, frame), textures);
 
     /// <summary>The front-most visible, unlocked layer under a point in gauge units, or -1.</summary>
     public static int HitTest(GaugeDesign design, GameTextureCache textures, Vector2 point)
     {
         for (var i = design.Layers.Count - 1; i >= 0; i--) {
             var layer = design.Layers[i];
-            if (layer.Visible && !layer.Locked && LayerQuad(layer, textures) is { } quad && quad.Contains(point)) {
+            if (layer.Visible && !layer.Locked && LayerQuad(design, layer, textures) is { } quad && quad.Contains(point)) {
                 return i;
             }
         }
@@ -94,47 +148,67 @@ internal static class DesignRenderer
         return -1;
     }
 
-    private static void DrawPart(ImDrawListPtr drawList, DesignLayer layer, Vector2 origin, float scale, IDesignState state,
+    private static LayerQuad? PartQuad(string uld, uint list, int part, Placement at, GameTextureCache textures) =>
+        textures.TryGetPartSize(uld, list, part, out var size)
+            ? LayerGeometry.Quad(at, size, Vector2.Zero, Vector2.One)
+            : null;
+
+    private static LayerQuad BoxQuad(ArtBox b) => new(
+        new Vector2(b.X, b.Y), new Vector2(b.Right, b.Y), new Vector2(b.Right, b.Bottom), new Vector2(b.X, b.Bottom),
+        Vector2.Zero, Vector2.UnitX, Vector2.One, Vector2.UnitY);
+
+    private static void DrawPart(ImDrawListPtr drawList, string uld, uint list, int index, bool hiRes, Placement at,
+        LookValues look, PulseSpec pulse, FillSource fill, Vector2 origin, float scale, IDesignState state,
         GameTextureCache textures, double time)
     {
-        var colour = layer.Colour == ColourSource.Custom ? new ColorSpec(layer.CustomColour) : state.Colour(layer.Colour);
-        var recolor = RecolorSettings.For(layer.Recolor, colour.A, layer.Saturation, layer.Brightness);
-        if (!textures.TryGetPart(layer, recolor, out var part)) {
+        var colour = look.Colour == ColourSource.Custom ? new ColorSpec(look.CustomColour) : state.Colour(look.Colour);
+        var recolor = RecolorSettings.For(look.Recolor, colour.A, look.Saturation, look.Brightness);
+        if (!textures.TryGetPart(uld, list, index, hiRes, recolor, out var part)) {
             return;
         }
 
-        var alpha = layer.Opacity;
-        var layerScale = layer.Scale;
-        if (state.PulseStyle(layer.Pulse) is { } style) {
-            var (gap, strength) = GlowPulse.At(time, style.Period, style.Gap, style.Pulse);
+        var alpha = look.Opacity;
+
+        // Always: the layer's own timing. A glow: its timing from the settings, if its pulse is on there.
+        var (pulsing, period, maxGap) = pulse.Source switch
+        {
+            PulseSource.Always => (true, pulse.Period, pulse.Gap),
+            PulseSource.None => (false, 0f, 0f),
+            _ => state.PulseStyle(pulse.Source) is { } style ? (style.Pulse, style.Period, style.Gap) : (false, 0f, 0f),
+        };
+
+        if (pulsing && pulse.Mode == PulseMode.Opacity) {
+            alpha *= GlowPulse.Fade(time, period);
+        }
+        else if (pulsing) {
+            var (gap, strength) = GlowPulse.At(time, period, maxGap, true);
             alpha *= strength;
-            var radius = MathF.Max(part.Size.X, part.Size.Y) * layer.Scale / 2f;
+            var radius = MathF.Max(part.Size.X, part.Size.Y) * at.Scale / 2f;
             if (radius > 0f) {
-                layerScale *= 1f + MathF.Max(0f, gap) / radius;
+                at = at with { Scale = at.Scale * (1f + MathF.Max(0f, gap) / radius) };
             }
         }
 
-        var crop = layer.Fill == FillSource.None ? 0f : 1f - Math.Clamp(state.Fill(layer.Fill), 0f, 1f);
+        var crop = fill == FillSource.None ? 0f : 1f - Math.Clamp(state.Fill(fill), 0f, 1f);
         if (alpha <= 0.004f || crop >= 1f) {
             return;
         }
 
-        var quad = LayerGeometry.Quad(layer.Position, part.Size, layerScale, layer.Rotation, layer.FlipX, layer.FlipY,
-            part.UvMin, part.UvMax, crop).Transform(origin, scale);
+        var quad = LayerGeometry.Quad(at, part.Size, part.UvMin, part.UvMax, crop).Transform(origin, scale);
 
-        // A hue-shifted texture already has its colour; the others are multiplied by it (a gradient across the layer).
-        var corners = layer.Recolor == RecolorMode.HueShift
+        // A hue-shifted texture already has its colour; the others are multiplied by it (a gradient across the part).
+        var corners = look.Recolor == RecolorMode.HueShift
             ? (Vector4.One, Vector4.One, Vector4.One, Vector4.One)
-            : colour.Corners(0f, 1f, crop, 1f, layer.FlipX);
+            : colour.Corners(0f, 1f, crop, 1f, at.FlipX);
 
-        var additive = layer.Additive && AdditiveBlend.Available;
+        var additive = look.Additive && AdditiveBlend.Available;
         if (additive) {
             AdditiveBlend.Begin(drawList);
         }
 
-        // Intensity above 1 draws the layer again on top of itself.
-        for (var pass = 0f; pass < layer.Intensity; pass += 1f) {
-            var passAlpha = alpha * MathF.Min(1f, layer.Intensity - pass);
+        // Intensity above 1 draws the part again on top of itself.
+        for (var pass = 0f; pass < look.Intensity; pass += 1f) {
+            var passAlpha = alpha * MathF.Min(1f, look.Intensity - pass);
             Quad(drawList, part.Texture.Handle, quad, corners, passAlpha);
         }
 
