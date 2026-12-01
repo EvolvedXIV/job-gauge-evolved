@@ -24,6 +24,103 @@ public enum LayerKind
     /// group's condition holds (as well as their own), and hide or lock with it.
     /// </summary>
     Group,
+
+    /// <summary>A geometric shape drawn only as a glow along its edge (<see cref="DesignLayer.Shape"/>): no fill.</summary>
+    Shape,
+}
+
+/// <summary>The designer's geometric shapes. An oval is a stretched circle. New values go at the end.</summary>
+public enum ShapeKind
+{
+    Square,
+    Rectangle,
+
+    /// <summary>A rectangle whose sides lean by its slant.</summary>
+    Parallelogram,
+
+    /// <summary>A circle, or an oval when its width and height differ.</summary>
+    Circle,
+
+    /// <summary>A half circle (or oval): round side up, flat side down.</summary>
+    SemiCircle,
+
+    /// <summary>A diamond: its corners at the middle of each side of its box.</summary>
+    Rhombus,
+}
+
+/// <summary>Which side of a shape's edge its glow goes.</summary>
+public enum GlowDirection
+{
+    Outward,
+    Inward,
+    Both,
+}
+
+/// <summary>What a mask keeps of the layer (or group) it is on.</summary>
+public enum MaskMode
+{
+    None,
+
+    /// <summary>Only what is inside the mask's shape is drawn.</summary>
+    KeepInside,
+
+    /// <summary>Only what is outside the mask's shape is drawn.</summary>
+    KeepOutside,
+}
+
+/// <summary>
+/// A geometric shape that limits what a layer (or every layer in a group) draws to its inside or its outside. It sits
+/// in the layer's own frame: it moves, scales, turns and flips with it.
+/// </summary>
+[Serializable]
+public sealed class ShapeMask
+{
+    public MaskMode Mode = MaskMode.None;
+    public ShapeKind Shape = ShapeKind.Rectangle;
+
+    /// <summary>Width and height in the layer's own units (a square uses the width).</summary>
+    public Vector2 Size = new(60f, 60f);
+
+    /// <summary>For a parallelogram: how far its sides lean, in degrees.</summary>
+    public float Slant = 20f;
+
+    /// <summary>Its centre, from the layer's centre.</summary>
+    public Vector2 Offset;
+
+    /// <summary>Clockwise, in degrees, on top of the layer's own rotation.</summary>
+    public float Rotation;
+
+    public bool Active => Mode != MaskMode.None;
+
+    /// <summary>Where it sits inside the layer's placement.</summary>
+    public Rendering.Placement Placement() => new(Offset, 1f, Rotation, false, false);
+
+    /// <summary>Its outline around its own centre, unplaced.</summary>
+    public Vector2[] Outline() => ShapeGeometry.Outline(Shape, Size, Slant);
+
+    /// <summary>Its outline placed in the frame of the layer it is on (<paramref name="layer"/>: that layer's place).</summary>
+    public Vector2[] PlacedOutline(Rendering.Placement layer)
+    {
+        var frame = layer.Then(Placement());
+        var outline = Outline();
+        for (var i = 0; i < outline.Length; i++) {
+            outline[i] = frame.ToWorld(outline[i]);
+        }
+
+        return outline;
+    }
+
+    public ShapeMask Clone() => (ShapeMask)MemberwiseClone();
+
+    public void Sanitize()
+    {
+        Mode = Enum.IsDefined(Mode) ? Mode : MaskMode.None;
+        Shape = Enum.IsDefined(Shape) ? Shape : ShapeKind.Rectangle;
+        Size = Sane.Size(Size, new Vector2(60f, 60f));
+        Slant = Sane.Clamp(Slant, -DesignLayer.MaxSlant, DesignLayer.MaxSlant, 20f);
+        Offset = Sane.Finite(Offset);
+        Rotation = float.IsFinite(Rotation) ? Rotation % 360f : 0f;
+    }
 }
 
 /// <summary>
@@ -229,12 +326,30 @@ public sealed class DesignLayer
     /// <summary>For <see cref="LayerKind.Group"/>: folded in the designer's list.</summary>
     public bool Collapsed;
 
+    /// <summary>For <see cref="LayerKind.Shape"/>: which shape, its width and height, and a parallelogram's slant.</summary>
+    public ShapeKind Shape = ShapeKind.Rectangle;
+    public Vector2 ShapeSize = new(80f, 40f);
+    public float Slant = 20f;
+
+    /// <summary>For <see cref="LayerKind.Shape"/>: which side of the edge it glows, how far, and where it is brightest.</summary>
+    public GlowDirection Glow = GlowDirection.Outward;
+    public float GlowWidth = 12f;
+
+    /// <summary>Where across its width the glow is brightest: 0 at the shape's edge, 1 at the far side of the glow.</summary>
+    public float GlowPeak;
+
+    /// <summary>Limits what it draws (a group: what all its layers draw) to the inside or outside of a shape.</summary>
+    public ShapeMask Mask = new();
+
     /// <summary>Groups inside groups go at most this deep.</summary>
     public const int MaxDepth = 8;
 
     public const float MinScale = 0.05f;
     public const float MaxScale = 8f;
     public const float MaxIntensity = 4f;
+    public const float MaxShapeSize = 2000f;
+    public const float MaxSlant = 75f;
+    public const float MaxGlowWidth = 200f;
 
     /// <summary>"list.index" of the part, as the texture explorer shows it.</summary>
     public string PartLabel() => $"{List}.{Part}";
@@ -243,6 +358,7 @@ public sealed class DesignLayer
     {
         var copy = (DesignLayer)MemberwiseClone();
         copy.Children = Children.ConvertAll(c => c.Clone());
+        copy.Mask = Mask.Clone();
         return copy;
     }
 
@@ -267,6 +383,9 @@ public sealed class DesignLayer
     /// <summary>How far an exploding pulse can grow this layer, in gauge units (0 when it doesn't grow).</summary>
     public float PulseReach() => Pulse == PulseSource.None || PulseMode != PulseMode.Explode ? 0f
         : Pulse == PulseSource.Always ? PulseGap : GlowStyle.MaxGap;
+
+    /// <summary>For <see cref="LayerKind.Shape"/>: its outline around its centre, unplaced.</summary>
+    public Vector2[] ShapeOutline() => ShapeGeometry.Outline(Shape, ShapeSize, Slant);
 
     public void Sanitize() => Sanitize(0);
 
@@ -324,6 +443,15 @@ public sealed class DesignLayer
         if (!Enum.IsDefined(Text)) {
             Text = TextSource.SerpentOffering;
         }
+
+        Shape = Enum.IsDefined(Shape) ? Shape : ShapeKind.Rectangle;
+        Glow = Enum.IsDefined(Glow) ? Glow : GlowDirection.Outward;
+        ShapeSize = Sane.Size(ShapeSize, new Vector2(80f, 40f));
+        Slant = Sane.Clamp(Slant, -MaxSlant, MaxSlant, 20f);
+        GlowWidth = Sane.Clamp(GlowWidth, 0f, MaxGlowWidth, 12f);
+        GlowPeak = Sane.Clamp(GlowPeak, 0f, 1f, 0f);
+        Mask ??= new ShapeMask();
+        Mask.Sanitize();
 
         Part = Math.Max(0, Part);
         Index = Math.Clamp(Index, 1, 10);
@@ -514,6 +642,12 @@ internal static class Sane
         float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
 
     public static Vector2 Finite(Vector2 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) ? v : Vector2.Zero;
+
+    /// <summary>A width and height from 1 to <see cref="DesignLayer.MaxShapeSize"/>.</summary>
+    public static Vector2 Size(Vector2 v, Vector2 fallback) =>
+        float.IsFinite(v.X) && float.IsFinite(v.Y)
+            ? Vector2.Clamp(v, Vector2.One, new Vector2(DesignLayer.MaxShapeSize))
+            : fallback;
 
     public static Vector4 Colour(Vector4 c) =>
         float.IsFinite(c.X + c.Y + c.Z + c.W) ? Vector4.Clamp(c, Vector4.Zero, Vector4.One) : Vector4.One;

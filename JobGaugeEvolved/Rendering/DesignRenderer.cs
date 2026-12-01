@@ -6,7 +6,13 @@ using JobGaugeEvolved.Configuration;
 
 namespace JobGaugeEvolved.Rendering;
 
-/// <summary>Draws a <see cref="GaugeDesign"/>: game texture parts, animations and numbers, in gauge units.</summary>
+/// <summary>A mask on screen: a convex outline with a positive area, and whether its inside or its outside is kept.</summary>
+internal readonly record struct ScreenMask(Vector2[] Outline, bool KeepInside);
+
+/// <summary>
+/// Draws a <see cref="GaugeDesign"/>: game texture parts, shape glows, animations and numbers, in gauge units. Masks
+/// (a layer's own and its groups') cut what is drawn: the polygons are clipped before they are written.
+/// </summary>
 internal static class DesignRenderer
 {
     private const float TextWidthPerHeight = 2.2f;
@@ -20,50 +26,72 @@ internal static class DesignRenderer
     public static void Draw(ImDrawListPtr drawList, GaugeDesign design, Vector2 origin, float scale, IDesignState state,
         GameTextureCache textures, GaugeText? text, double time, bool ignoreConditions = false) =>
         DrawLayers(drawList, design, design.Layers, Placement.Identity, origin, scale, state, textures, text, time,
-            ignoreConditions);
+            ignoreConditions, []);
 
     /// <summary>
     /// Layers placed inside <paramref name="parent"/> (a group's place, or nothing at the top). A group's layers show
     /// only while the group is shown and its condition holds, and each still needs its own condition too.
     /// </summary>
+    /// <param name="masks">The masks of the groups around these layers, on screen; each layer adds its own.</param>
     private static void DrawLayers(ImDrawListPtr drawList, GaugeDesign design, List<DesignLayer> layers, Placement parent,
         Vector2 origin, float scale, IDesignState state, GameTextureCache textures, GaugeText? text, double time,
-        bool ignoreConditions)
+        bool ignoreConditions, ScreenMask[] masks)
     {
         foreach (var layer in layers) {
             if (!layer.Visible || (!ignoreConditions && !state.Test(layer.ShowWhen, layer.Index, layer.Threshold))) {
                 continue;
             }
 
+            var at = Place(design, layer, parent, textures, state);
+            ScreenMask[] cut = layer.Mask.Active ? [.. masks, ToScreen(layer.Mask, at, origin, scale)] : masks;
             switch (layer.Kind) {
                 case LayerKind.Group:
-                    DrawLayers(drawList, design, layer.Children, Place(design, layer, parent, textures, state), origin, scale,
-                        state, textures, text, time, ignoreConditions);
+                    DrawLayers(drawList, design, layer.Children, at, origin, scale, state, textures, text, time,
+                        ignoreConditions, cut);
                     break;
 
                 case LayerKind.Text:
+                    // Text isn't masked: the font draws it.
                     if (text != null && state.Text(layer.Text) is { Length: > 0 } value) {
-                        text.Draw(drawList, value, origin + Place(design, layer, parent, textures, state).Centre * scale,
-                            layer.TextSize * layer.Scale * parent.Scale * scale);
+                        text.Draw(drawList, value, origin + at.Centre * scale, layer.TextSize * layer.Scale * parent.Scale * scale);
                     }
 
                     break;
 
                 case LayerKind.Animation:
                     if (design.AnimationById(layer.Animation) is { } animation && animation.FrameAt(time) is var index and >= 0) {
-                        DrawFrame(drawList, animation, index, Place(design, layer, parent, textures, state), layer.PulseSpec(),
-                            layer.Fill, origin, scale, state, textures, time);
+                        DrawFrame(drawList, animation, index, at, layer.PulseSpec(), layer.Fill, origin, scale, state,
+                            textures, time, 1f, cut);
                     }
 
                     break;
 
+                case LayerKind.Shape:
+                    DrawShape(drawList, layer, at, origin, scale, state, time, cut);
+                    break;
+
                 default:
-                    DrawPart(drawList, layer.Uld, layer.List, layer.Part, layer.HiRes, Place(design, layer, parent, textures, state),
-                        layer.Look(), layer.PulseSpec(), layer.Fill, origin, scale, state, textures, time);
+                    DrawPart(drawList, layer.Uld, layer.List, layer.Part, layer.HiRes, at, layer.Look(), layer.PulseSpec(),
+                        layer.Fill, origin, scale, state, textures, time, cut);
                     break;
             }
         }
     }
+
+    /// <summary>A mask placed in a layer's frame (<paramref name="at"/>), on screen.</summary>
+    public static ScreenMask ToScreen(ShapeMask mask, Placement at, Vector2 origin, float scale)
+    {
+        var outline = MaskOutline(mask, at);
+        for (var i = 0; i < outline.Length; i++) {
+            outline[i] = origin + outline[i] * scale;
+        }
+
+        // A flip turns the outline the other way round; the clipping wants it one way.
+        return new ScreenMask(Outline.EnsurePositive(outline), mask.Mode == MaskMode.KeepInside);
+    }
+
+    /// <summary>A mask's outline in gauge units, placed in a layer's frame (<paramref name="at"/>).</summary>
+    public static Vector2[] MaskOutline(ShapeMask mask, Placement at) => mask.PlacedOutline(at);
 
     /// <summary>
     /// Where a layer is, inside <paramref name="parent"/>: its own place, moved onto the fill edge it follows if it does
@@ -114,7 +142,7 @@ internal static class DesignRenderer
     /// <summary>One frame of an animation, placed inside <paramref name="at"/> (its layer, or the animation's centre).</summary>
     public static void DrawFrame(ImDrawListPtr drawList, DesignAnimation animation, int index, Placement at,
         PulseSpec pulse, FillSource fill, Vector2 origin, float scale, IDesignState state, GameTextureCache textures,
-        double time, float alpha = 1f)
+        double time, float alpha = 1f, ScreenMask[]? masks = null)
     {
         if (index < 0 || index >= animation.Frames.Count) {
             return;
@@ -123,7 +151,7 @@ internal static class DesignRenderer
         var frame = animation.Frames[index];
         var look = frame.OwnLook ? frame.Look.Values() : animation.Look.Values();
         DrawPart(drawList, frame.Uld, frame.List, frame.Part, frame.HiRes, FramePlacement(at, frame),
-            look with { Opacity = look.Opacity * alpha }, pulse, fill, origin, scale, state, textures, time);
+            look with { Opacity = look.Opacity * alpha }, pulse, fill, origin, scale, state, textures, time, masks ?? []);
     }
 
     public static Placement FramePlacement(Placement at, AnimationFrame frame) =>
@@ -202,8 +230,42 @@ internal static class DesignRenderer
                     ? BoxQuad(box)
                     : null;
 
+            case LayerKind.Shape: {
+                // The shape and the glow outside it.
+                var (min, max) = ShapeGeometry.Bounds(layer.ShapeOutline());
+                var reach = GlowMesh.Reach(layer.Glow, layer.GlowWidth);
+                return LayerGeometry.Quad(at, max - min + new Vector2(2f * reach), Vector2.Zero, Vector2.One);
+            }
+
             default:
                 return PartQuad(layer.Uld, layer.List, layer.Part, at, textures);
+        }
+    }
+
+    /// <summary>
+    /// The box around what a layer draws, in its own frame (before its place), or null if nothing resolves: what a mask
+    /// fitted to it covers.
+    /// </summary>
+    public static ArtBox? OwnBounds(GaugeDesign design, DesignLayer layer, GameTextureCache textures)
+    {
+        switch (layer.Kind) {
+            case LayerKind.Group:
+                return LayersBounds(design, layer.Children, Placement.Identity, textures, pulses: false);
+            case LayerKind.Animation:
+                return design.AnimationById(layer.Animation) is { } animation
+                    ? AnimationBounds(animation, Placement.Identity, textures)
+                    : null;
+            case LayerKind.Shape: {
+                var (min, max) = ShapeGeometry.Bounds(layer.ShapeOutline());
+                var reach = GlowMesh.Reach(layer.Glow, layer.GlowWidth);
+                return new ArtBox(min.X - reach, min.Y - reach, max.X - min.X + 2f * reach, max.Y - min.Y + 2f * reach);
+            }
+            case LayerKind.Part:
+                return textures.TryGetPartSize(layer.Uld, layer.List, layer.Part, out var size)
+                    ? new ArtBox(-size.X / 2f, -size.Y / 2f, size.X, size.Y)
+                    : null;
+            default:
+                return null;
         }
     }
 
@@ -268,7 +330,7 @@ internal static class DesignRenderer
 
     private static void DrawPart(ImDrawListPtr drawList, string uld, uint list, int index, bool hiRes, Placement at,
         LookValues look, PulseSpec pulse, FillSource fill, Vector2 origin, float scale, IDesignState state,
-        GameTextureCache textures, double time)
+        GameTextureCache textures, double time, ScreenMask[] masks)
     {
         var colour = look.Colour == ColourSource.Custom ? new ColorSpec(look.CustomColour) : state.Colour(look.Colour);
         var recolor = RecolorSettings.For(look.Recolor, colour.A, look.Saturation, look.Brightness);
@@ -277,15 +339,7 @@ internal static class DesignRenderer
         }
 
         var alpha = look.Opacity;
-
-        // Always: the layer's own timing. A glow: its timing from the settings, if its pulse is on there.
-        var (pulsing, period, maxGap) = pulse.Source switch
-        {
-            PulseSource.Always => (true, pulse.Period, pulse.Gap),
-            PulseSource.None => (false, 0f, 0f),
-            _ => state.PulseStyle(pulse.Source) is { } style ? (style.Pulse, style.Period, style.Gap) : (false, 0f, 0f),
-        };
-
+        var (pulsing, period, maxGap) = PulseTiming(pulse, state);
         if (pulsing && pulse.Mode == PulseMode.Opacity) {
             alpha *= GlowPulse.Fade(time, period);
         }
@@ -315,10 +369,95 @@ internal static class DesignRenderer
             AdditiveBlend.Begin(drawList);
         }
 
-        // Intensity above 1 draws the part again on top of itself.
+        // Masks cut the quad once; intensity above 1 draws the part again on top of itself.
+        var pieces = Cut([
+            new ClipVertex(quad.TL, quad.UvTL, corners.Item1), new ClipVertex(quad.TR, quad.UvTR, corners.Item2),
+            new ClipVertex(quad.BR, quad.UvBR, corners.Item3), new ClipVertex(quad.BL, quad.UvBL, corners.Item4),
+        ], masks);
+        drawList.PushTextureID(part.Texture.Handle);
         for (var pass = 0f; pass < look.Intensity; pass += 1f) {
             var passAlpha = alpha * MathF.Min(1f, look.Intensity - pass);
-            Quad(drawList, part.Texture.Handle, quad, corners, passAlpha);
+            foreach (var piece in pieces) {
+                Polygon(drawList, piece, passAlpha);
+            }
+        }
+
+        drawList.PopTextureID();
+        if (additive) {
+            AdditiveBlend.End(drawList);
+        }
+    }
+
+    /// <summary>Always: the layer's own timing. A glow: its timing from the settings, if its pulse is on there.</summary>
+    private static (bool Pulsing, float Period, float MaxGap) PulseTiming(PulseSpec pulse, IDesignState state) => pulse.Source switch
+    {
+        PulseSource.Always => (true, pulse.Period, pulse.Gap),
+        PulseSource.None => (false, 0f, 0f),
+        _ => state.PulseStyle(pulse.Source) is { } style ? (style.Pulse, style.Period, style.Gap) : (false, 0f, 0f),
+    };
+
+    /// <summary>
+    /// A shape layer: a glow along its edge (outward, inward or both), in its colour setting (a gradient runs across the
+    /// glow's box). Exploding, the glow drifts outward by the pulse's gap as it fades.
+    /// </summary>
+    private static void DrawShape(ImDrawListPtr drawList, DesignLayer layer, Placement at, Vector2 origin, float scale,
+        IDesignState state, double time, ScreenMask[] masks)
+    {
+        var colour = layer.Colour == ColourSource.Custom ? new ColorSpec(layer.CustomColour) : state.Colour(layer.Colour);
+        var alpha = layer.Opacity;
+        var outline = layer.ShapeOutline();
+        var (pulsing, period, maxGap) = PulseTiming(layer.PulseSpec(), state);
+        if (pulsing && layer.PulseMode == PulseMode.Opacity) {
+            alpha *= GlowPulse.Fade(time, period);
+        }
+        else if (pulsing) {
+            var (gap, strength) = GlowPulse.At(time, period, maxGap, true);
+            alpha *= strength;
+            if (gap > 0f && at.Scale > 0f) {
+                outline = Outline.Offset(outline, Outline.OffsetDirections(outline), gap / at.Scale);
+            }
+        }
+
+        if (alpha <= 0.004f || layer.Intensity <= 0f) {
+            return;
+        }
+
+        var triangles = GlowMesh.Build(outline, layer.Glow, layer.GlowWidth, layer.GlowPeak);
+        if (triangles.Count == 0) {
+            return;
+        }
+
+        // Colours by where each corner is in the glow's box (in the shape's own frame), then onto the screen.
+        var (min, max) = ShapeGeometry.Bounds(outline);
+        var reach = GlowMesh.Reach(layer.Glow, layer.GlowWidth);
+        min -= new Vector2(reach);
+        max += new Vector2(reach);
+        var span = Vector2.Max(max - min, Vector2.One);
+        var white = ImGui.GetFontTexUvWhitePixel();
+        var pieces = new List<List<ClipVertex>>();
+        foreach (var triangle in triangles) {
+            var placed = new ClipVertex[3];
+            for (var i = 0; i < 3; i++) {
+                var p = triangle[i].Pos;
+                var across = (p.X - min.X) / span.X;
+                var down = (p.Y - min.Y) / span.Y;
+                var c = colour.AtPosition(across, at.FlipY ? 1f - down : down);
+                placed[i] = new ClipVertex(origin + at.ToWorld(p) * scale, white, c with { W = c.W * triangle[i].Colour.W });
+            }
+
+            pieces.AddRange(Cut(placed, masks));
+        }
+
+        var additive = layer.Additive && AdditiveBlend.Available;
+        if (additive) {
+            AdditiveBlend.Begin(drawList);
+        }
+
+        for (var pass = 0f; pass < layer.Intensity; pass += 1f) {
+            var passAlpha = alpha * MathF.Min(1f, layer.Intensity - pass);
+            foreach (var piece in pieces) {
+                Polygon(drawList, piece, passAlpha);
+            }
         }
 
         if (additive) {
@@ -326,22 +465,38 @@ internal static class DesignRenderer
         }
     }
 
-    private static void Quad(ImDrawListPtr drawList, ImTextureID texture, LayerQuad q,
-        (Vector4 TL, Vector4 TR, Vector4 BR, Vector4 BL) colours, float alpha)
+    /// <summary>What is left of a convex polygon (on screen) once every mask has cut it.</summary>
+    private static List<List<ClipVertex>> Cut(IReadOnlyList<ClipVertex> polygon, ScreenMask[] masks)
     {
-        drawList.PushTextureID(texture);
-        drawList.PrimReserve(6, 4);
-        var index = drawList.VtxCurrentIdx;
-        drawList.PrimWriteIdx((ushort)index);
-        drawList.PrimWriteIdx((ushort)(index + 1));
-        drawList.PrimWriteIdx((ushort)(index + 2));
-        drawList.PrimWriteIdx((ushort)index);
-        drawList.PrimWriteIdx((ushort)(index + 2));
-        drawList.PrimWriteIdx((ushort)(index + 3));
-        drawList.PrimWriteVtx(q.TL, q.UvTL, ColorSpec.Pack(colours.TL, alpha));
-        drawList.PrimWriteVtx(q.TR, q.UvTR, ColorSpec.Pack(colours.TR, alpha));
-        drawList.PrimWriteVtx(q.BR, q.UvBR, ColorSpec.Pack(colours.BR, alpha));
-        drawList.PrimWriteVtx(q.BL, q.UvBL, ColorSpec.Pack(colours.BL, alpha));
-        drawList.PopTextureID();
+        List<List<ClipVertex>> pieces = [[.. polygon]];
+        foreach (var mask in masks) {
+            pieces = PolygonClip.Cut(pieces, mask.Outline, mask.KeepInside);
+            if (pieces.Count == 0) {
+                break;
+            }
+        }
+
+        return pieces;
+    }
+
+    /// <summary>A convex polygon as a fan of triangles, in the draw list's current texture.</summary>
+    private static void Polygon(ImDrawListPtr drawList, List<ClipVertex> polygon, float alpha)
+    {
+        var n = polygon.Count;
+        if (n < 3) {
+            return;
+        }
+
+        drawList.PrimReserve(3 * (n - 2), n);
+        var first = drawList.VtxCurrentIdx;
+        for (var i = 1; i < n - 1; i++) {
+            drawList.PrimWriteIdx((ushort)first);
+            drawList.PrimWriteIdx((ushort)(first + i));
+            drawList.PrimWriteIdx((ushort)(first + i + 1));
+        }
+
+        foreach (var v in polygon) {
+            drawList.PrimWriteVtx(v.Pos, v.Uv, ColorSpec.Pack(v.Colour, alpha));
+        }
     }
 }

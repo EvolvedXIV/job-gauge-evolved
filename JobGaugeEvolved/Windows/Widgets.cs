@@ -146,6 +146,20 @@ internal static class Widgets
         ImGui.Spacing();
     }
 
+    /// <summary>A line drawn in dashes (<paramref name="dash"/> pixels on, as many off).</summary>
+    public static void DashedLine(ImDrawListPtr drawList, Vector2 from, Vector2 to, uint colour, float thickness, float dash = 5f)
+    {
+        var length = Vector2.Distance(from, to);
+        if (length < 0.5f) {
+            return;
+        }
+
+        var step = (to - from) / length;
+        for (var d = 0f; d < length; d += 2f * dash) {
+            drawList.AddLine(from + step * d, from + step * MathF.Min(d + dash, length), colour, thickness);
+        }
+    }
+
     public static void HelpMarker(string text)
     {
         ImGui.SameLine();

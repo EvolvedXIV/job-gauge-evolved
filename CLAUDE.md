@@ -42,6 +42,11 @@ with its layer's by `Placement.Then` (tested). Groups are layers of kind `Group`
 designer selects layers by path (`LayerSlot`). `Placement.Relative` keeps a layer in place when it moves in or out.
 Layers have unique `Id`s (assigned by `GaugeDesign.Sanitize`); a layer with `Follow = FillEdge` sits on another layer's
 fill line (`LayerGeometry.FillEdge`, tested) via `DesignRenderer.Place`; without a game state its box covers its travel.
+Shape layers (`LayerKind.Shape`) are glows only: `Rendering/ShapeGeometry` gives each `ShapeKind`'s convex outline and
+`Rendering/GlowMesh` the band's triangles (outward with rounded corners, inward no deeper than `MaxInset`; tested). Masks
+(`ShapeMask` on any layer or group, in its frame) are clipped exactly: `DesignRenderer` passes a stack of `ScreenMask`s
+down the layer tree and cuts every polygon it writes with `Rendering/PolygonClip` (keep inside, keep outside; tested)
+before writing it. Text isn't masked.
 `Rendering/GameTextureCache.cs` resolves parts and builds recoloured copies (`Rendering/Recolor.cs`, tested: colourise,
 hue shift) by reading the texture back and creating a new one.
 
