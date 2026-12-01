@@ -72,6 +72,11 @@ at runtime (nothing from the game is shipped):
   rotate or flip each, give the animation a shared look and any frame its own. Each animation has a number (#1, #2,
   …) and a name; **Add animation** in the Layers tab shows it as a layer with its own place, conditions, fill and
   pulse. The previous frame can be shown faintly while paused, to line frames up.
+- Groups: **Add group** makes a folder of layers (groups can hold groups). Its layers move with the group's
+  position, scale, rotation and flips, show only while the group's "Show when" holds as well as their own, and hide
+  or lock with it. Fold a group in the list; **Into group** and **Out of group** move a layer while keeping it where
+  it is on screen. On the canvas a click picks the layer under the mouse, inside groups too; with a group selected,
+  dragging inside its outline moves the whole group.
 - Saved designs: **Save as…** names the design and saves it as a file in the plugin's settings folder
   (`designs/<Job>/<name>.json`), apart from the settings, so it survives updates and switching versions. The design
   dropdown lists them all to switch between (it asks before dropping unsaved changes); **Save** updates the open one,

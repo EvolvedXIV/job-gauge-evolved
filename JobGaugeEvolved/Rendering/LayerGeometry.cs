@@ -49,6 +49,34 @@ public readonly record struct Placement(Vector2 Centre, float Scale, float Rotat
         var mirrored = FlipX ^ FlipY;
         return new Placement(centre, Scale * scale, Rotation + (mirrored ? -rotation : rotation), FlipX ^ flipX, FlipY ^ flipY);
     }
+
+    public Placement Then(Placement local) => Then(local.Centre, local.Scale, local.Rotation, local.FlipX, local.FlipY);
+
+    /// <summary>A point given in this placement's own frame, on the outside (the inverse of <see cref="ToLocal"/>).</summary>
+    public Vector2 ToWorld(Vector2 local) => Then(local, 1f, 0f, false, false).Centre;
+
+    /// <summary>A point from outside, in this placement's own (scaled, rotated, flipped) frame.</summary>
+    public Vector2 ToLocal(Vector2 world)
+    {
+        var (sin, cos) = MathF.SinCos(-Rotation * MathF.PI / 180f);
+        var d = world - Centre;
+        var unrotated = new Vector2(d.X * cos - d.Y * sin, d.X * sin + d.Y * cos) / (Scale == 0f ? 1f : Scale);
+        return new Vector2(FlipX ? -unrotated.X : unrotated.X, FlipY ? -unrotated.Y : unrotated.Y);
+    }
+
+    /// <summary>
+    /// The placement inside this one that lands on <paramref name="world"/>: <c>Then(Relative(world)) == world</c>.
+    /// Moving a layer into a group with it keeps it where it is.
+    /// </summary>
+    public Placement Relative(Placement world)
+    {
+        var mirrored = FlipX ^ FlipY;
+        var rotation = world.Rotation - Rotation;
+        return new Placement(ToLocal(world.Centre), world.Scale / (Scale == 0f ? 1f : Scale),
+            mirrored ? -rotation : rotation, world.FlipX ^ FlipX, world.FlipY ^ FlipY);
+    }
+
+    public static readonly Placement Identity = new(Vector2.Zero, 1f, 0f, false, false);
 }
 
 /// <summary>Where a design layer lands. Only uses the BCL, so it is unit-tested.</summary>

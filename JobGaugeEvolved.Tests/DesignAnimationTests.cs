@@ -144,3 +144,40 @@ public class PlacementTests
         Assert.False(parent.Then(Vector2.Zero, 1f, 0f, true, false).FlipX);
     }
 }
+
+public class PlacementInverseTests
+{
+    private static void Same(Placement a, Placement b)
+    {
+        Assert.Equal(a.Centre.X, b.Centre.X, 0.001f);
+        Assert.Equal(a.Centre.Y, b.Centre.Y, 0.001f);
+        Assert.Equal(a.Scale, b.Scale, 0.001f);
+        Assert.Equal(((a.Rotation % 360f) + 360f) % 360f, ((b.Rotation % 360f) + 360f) % 360f, 0.01f);
+        Assert.Equal(a.FlipX, b.FlipX);
+        Assert.Equal(a.FlipY, b.FlipY);
+    }
+
+    [Theory]
+    [InlineData(0f, 0f, 1f, 0f, false, false)]
+    [InlineData(40f, -10f, 2f, 30f, false, false)]
+    [InlineData(-25f, 60f, 0.5f, -75f, true, false)]
+    [InlineData(5f, 5f, 1.5f, 120f, false, true)]
+    [InlineData(5f, 5f, 1.5f, 200f, true, true)]
+    public void MovingIntoAGroupKeepsALayerWhereItIs(float gx, float gy, float gs, float gr, bool gfx, bool gfy)
+    {
+        var group = new Placement(new Vector2(gx, gy), gs, gr, gfx, gfy);
+        var world = new Placement(new Vector2(130, -45), 1.25f, 15f, true, false);
+        Same(world, group.Then(group.Relative(world)));
+    }
+
+    [Fact]
+    public void PointsGoInAndOut()
+    {
+        var group = new Placement(new Vector2(10, 20), 2f, 90f, true, false);
+        var world = new Vector2(-3, 44);
+        var back = group.ToWorld(group.ToLocal(world));
+        Assert.Equal(world.X, back.X, 0.001f);
+        Assert.Equal(world.Y, back.Y, 0.001f);
+        Assert.Equal(Placement.Identity.ToLocal(world), world);
+    }
+}

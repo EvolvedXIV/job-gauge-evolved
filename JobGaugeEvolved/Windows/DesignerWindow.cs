@@ -106,7 +106,8 @@ internal sealed class DesignerWindow : Window
     private readonly Plugin plugin;
     private readonly GaugeManager gauges;
 
-    private int selected = -1;
+    // The selected layer, as indices from the top list into groups (empty: none).
+    private int[] selection = [];
     private int previewState = -1;   // -1: the game now; -2: cycle through all; otherwise that made-up state
     private bool showAll;
     private float zoom = 1.5f;
@@ -122,7 +123,7 @@ internal sealed class DesignerWindow : Window
     private GaugeDesign? tracked;      // the design the history belongs to
     private GaugeDesign? committed;    // a copy of it as of the last recorded step
     private bool pendingCommit;
-    private int renaming = -1;
+    private DesignLayer? renamingLayer;
     private bool focusRename;
     private bool scrollToSelected;
 
@@ -158,7 +159,7 @@ internal sealed class DesignerWindow : Window
 
     private GaugeDesign Design => Gauge.Config.Design;
 
-    /// <summary>Adds a game texture part as the new front layer, and selects it.</summary>
+    /// <summary>Adds a game texture part as a new layer (into the selected group, if one is), and selects it.</summary>
     public void AddPart(string uld, UldPart part)
     {
         var layer = new DesignLayer
@@ -170,17 +171,117 @@ internal sealed class DesignerWindow : Window
         };
 
         // New layers land in the middle of what is already there.
+        var centre = Vector2.Zero;
         if (Design.Layers.Count > 0) {
             var box = DesignRenderer.Bounds(Design, gauges.Textures);
-            layer.Position = new Vector2(box.X + box.W / 2f, box.Y + box.H / 2f);
+            centre = new Vector2(box.X + box.W / 2f, box.Y + box.H / 2f);
         }
 
-        Design.Layers.Add(layer);
-        selected = Design.Layers.Count - 1;
-        scrollToSelected = true;
+        InsertNew(layer, centre);
         IsOpen = true;
+    }
+
+    /// <summary>Where a layer sits: the list holding it, its index there, and the place of the groups around it.</summary>
+    private readonly record struct LayerSlot(List<DesignLayer> List, int Index, DesignLayer Layer, Placement Parent, int[] Path);
+
+    private LayerSlot? Resolve(int[] path)
+    {
+        var list = Design.Layers;
+        var parent = Placement.Identity;
+        for (var depth = 0; depth < path.Length; depth++) {
+            var i = path[depth];
+            if (i < 0 || i >= list.Count) {
+                return null;
+            }
+
+            var layer = list[i];
+            if (depth == path.Length - 1) {
+                return new LayerSlot(list, i, layer, parent, path);
+            }
+
+            if (layer.Kind != LayerKind.Group) {
+                return null;
+            }
+
+            parent = parent.Then(layer.Placement());
+            list = layer.Children;
+        }
+
+        return null;
+    }
+
+    private LayerSlot? SelectedSlot => selection.Length == 0 ? null : Resolve(selection);
+
+    /// <summary>The path to a layer (by reference), or empty.</summary>
+    private int[] FindPath(DesignLayer target) => FindPath(Design.Layers, target, []) ?? [];
+
+    private static int[]? FindPath(List<DesignLayer> list, DesignLayer target, int[] prefix)
+    {
+        for (var i = 0; i < list.Count; i++) {
+            if (ReferenceEquals(list[i], target)) {
+                return [.. prefix, i];
+            }
+
+            if (FindPath(list[i].Children, target, [.. prefix, i]) is { } inner) {
+                return inner;
+            }
+        }
+
+        return null;
+    }
+
+    private void Select(int[] path, bool scroll = true)
+    {
+        selection = path;
+        scrollToSelected |= scroll;
+    }
+
+    /// <summary>
+    /// Puts a new layer into the selected group (at its front), or just above the selected layer, or at the front;
+    /// <paramref name="worldCentre"/> is where it should appear, whatever group it ends up in.
+    /// </summary>
+    private void InsertNew(DesignLayer layer, Vector2? worldCentre = null)
+    {
+        List<DesignLayer> list;
+        int index;
+        Placement parent;
+        if (SelectedSlot is { Layer.Kind: LayerKind.Group } group && group.Path.Length < DesignLayer.MaxDepth) {
+            list = group.Layer.Children;
+            index = list.Count;
+            parent = group.Parent.Then(group.Layer.Placement());
+        }
+        else if (SelectedSlot is { } slot) {
+            list = slot.List;
+            index = slot.Index + 1;
+            parent = slot.Parent;
+        }
+        else {
+            list = Design.Layers;
+            index = list.Count;
+            parent = Placement.Identity;
+        }
+
+        if (worldCentre is { } centre) {
+            layer.Position = parent.ToLocal(centre);
+        }
+
+        list.Insert(index, layer);
+        Select(FindPath(layer));
         Changed();
     }
+
+    private static void SetPlacement(DesignLayer layer, Placement at)
+    {
+        layer.Position = at.Centre;
+        layer.Scale = Math.Clamp(at.Scale, DesignLayer.MinScale, DesignLayer.MaxScale);
+        layer.Rotation = at.Rotation % 360f;
+        layer.FlipX = at.FlipX;
+        layer.FlipY = at.FlipY;
+    }
+
+    /// <summary>How many groups deep a layer's own contents go (0 for anything but a group).</summary>
+    private static int Height(DesignLayer layer) =>
+        layer.Children.Count == 0 ? 0 : 1 + layer.Children.Max(Height);
 
     /// <summary>
     /// Adds a game texture part as the next frame of the selected animation (a new animation if there is none), selects
@@ -244,7 +345,7 @@ internal sealed class DesignerWindow : Window
         return animation;
     }
 
-    private DesignLayer? Selected => selected >= 0 && selected < Design.Layers.Count ? Design.Layers[selected] : null;
+    private DesignLayer? Selected => SelectedSlot?.Layer;
 
     public override void Draw()
     {
@@ -349,7 +450,7 @@ internal sealed class DesignerWindow : Window
             if (rows) {
                 for (var i = 0; i < animations.Count; i++) {
                     var animation = animations[i];
-                    var users = Design.Layers.Count(l => l.Kind == LayerKind.Animation && l.Animation == animation.Id);
+                    var users = Design.AllLayers().Count(l => l.Kind == LayerKind.Animation && l.Animation == animation.Id);
                     var label = $"{animation.Label()}  ({animation.Frames.Count} frames{(users > 0 ? $", {users} layers" : string.Empty)})";
                     if (ImGui.Selectable($"{label}##anim{i}", i == selectedAnimation)) {
                         selectedAnimation = i;
@@ -667,10 +768,10 @@ internal sealed class DesignerWindow : Window
         Gauge.Config.Design = state.Clone();
         tracked = Gauge.Config.Design;
         committed = state;
-        selected = Math.Min(selected, Design.Layers.Count - 1);
+        selection = Resolve(selection) is null ? [] : selection;
         selectedAnimation = Math.Min(selectedAnimation, Design.Animations.Count - 1);
         selectedFrame = SelectedAnimation is { } a ? Math.Min(selectedFrame, a.Frames.Count - 1) : -1;
-        renaming = -1;
+        renamingLayer = null;
         unsaved = true;
         libraryDirty = true;
         status = undo ? "Undone." : "Redone.";
@@ -941,7 +1042,7 @@ internal sealed class DesignerWindow : Window
         }
 
         Gauge.Config.Design = design;
-        selected = -1;
+        selection = [];
         libraryDirty = false;
         status = name.Length == 0 ? "New design." : $"Opened \"{name}\".";
         unsaved = true;
@@ -1057,7 +1158,7 @@ internal sealed class DesignerWindow : Window
                 config.Design = pasted;
                 tracked = pasted;
                 committed = pasted.Clone();
-                selected = -1;
+                selection = [];
                 status = $"Pasted \"{pasted.Name}\" ({pasted.Layers.Count} layers).";
                 Changed();
             }
@@ -1079,13 +1180,10 @@ internal sealed class DesignerWindow : Window
 
     private void DrawLayerList()
     {
-        var layers = Design.Layers;
         ImGui.TextUnformatted("Layers (front at the top)");
         ImGui.TextDisabled("double-click a name to rename it");
         if (ImGui.SmallButton("Add text")) {
-            layers.Add(new DesignLayer { Name = "Value", Kind = LayerKind.Text });
-            selected = layers.Count - 1;
-            Changed();
+            InsertNew(new DesignLayer { Name = "Value", Kind = LayerKind.Text });
         }
 
         ImGui.SameLine();
@@ -1101,42 +1199,51 @@ internal sealed class DesignerWindow : Window
 
                 foreach (var animation in Design.Animations) {
                     if (ImGui.Selectable(animation.Label())) {
-                        layers.Add(new DesignLayer { Name = animation.Name, Kind = LayerKind.Animation, Animation = animation.Id });
-                        selected = layers.Count - 1;
-                        Changed();
+                        InsertNew(new DesignLayer { Name = animation.Name, Kind = LayerKind.Animation, Animation = animation.Id });
                     }
                 }
             }
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Add group")) {
+            InsertNew(new DesignLayer { Name = "Group", Kind = LayerKind.Group });
         }
 
         ImGui.TextDisabled("parts: Add to design in the explorer");
         ImGui.Separator();
 
         // The rows scroll on their own; the controls below stay where they are.
-        using (var rows = ImRaii.Child("##layer-rows", new Vector2(0, -ControlsHeight(3)), false)) {
+        using (var rows = ImRaii.Child("##layer-rows", new Vector2(0, -ControlsHeight(4)), false)) {
             if (rows) {
-                DrawLayerRows(layers);
+                DrawLayerRows(Design.Layers, [], 0);
             }
         }
 
-        DrawLayerControls(layers);
+        DrawLayerControls();
     }
 
     /// <summary>Room for <paramref name="rows"/> rows of buttons under a separator.</summary>
     private static float ControlsHeight(int rows) =>
         ImGui.GetFrameHeightWithSpacing() * rows + ImGui.GetStyle().ItemSpacing.Y * 2f + 1f;
 
-    private void DrawLayerRows(List<DesignLayer> layers)
+    private void DrawLayerRows(List<DesignLayer> layers, int[] parentPath, int depth)
     {
+        var indent = 18f * ImGuiHelpers.GlobalScale;
         for (var i = layers.Count - 1; i >= 0; i--) {
             var layer = layers[i];
+            int[] path = [.. parentPath, i];
             using var id = ImRaii.PushId(i);
+            if (depth > 0) {
+                ImGui.Indent(indent * depth);
+            }
+
             if (ImGui.Checkbox("##visible", ref layer.Visible)) {
                 Changed();
             }
 
             if (ImGui.IsItemHovered()) {
-                ImGui.SetTooltip("Shown");
+                ImGui.SetTooltip(layer.Kind == LayerKind.Group ? "Shown (with all its layers)" : "Shown");
             }
 
             ImGui.SameLine();
@@ -1149,11 +1256,21 @@ internal sealed class DesignerWindow : Window
             if (ImGui.IsItemHovered()) {
                 ImGui.SetTooltip(layer.Locked
                     ? "Locked: can't be picked or moved on the canvas, so the layers under it can. Click to unlock."
-                    : "Lock it: it can't be picked or moved on the canvas.");
+                    : layer.Kind == LayerKind.Group
+                        ? "Lock it: none of its layers can be picked or moved on the canvas."
+                        : "Lock it: it can't be picked or moved on the canvas.");
+            }
+
+            if (layer.Kind == LayerKind.Group) {
+                ImGui.SameLine();
+                if (ImGuiComponents.IconButton(layer.Collapsed ? FontAwesomeIcon.CaretRight : FontAwesomeIcon.CaretDown)) {
+                    layer.Collapsed = !layer.Collapsed;
+                    unsaved = true;
+                }
             }
 
             ImGui.SameLine();
-            if (renaming == i) {
+            if (ReferenceEquals(renamingLayer, layer)) {
                 ImGui.SetNextItemWidth(-1);
                 if (focusRename) {
                     ImGui.SetKeyboardFocusHere();
@@ -1162,91 +1279,186 @@ internal sealed class DesignerWindow : Window
 
                 if (ImGui.InputText("##rename", ref layer.Name, 80, ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.AutoSelectAll) ||
                     ImGui.IsItemDeactivated()) {
-                    renaming = -1;
+                    renamingLayer = null;
                     Changed();
                 }
-
-                continue;
             }
+            else {
+                var label = layer.Kind switch
+                {
+                    LayerKind.Group => $"{layer.Name}  (group, {layer.Children.Count})",
+                    LayerKind.Text => $"{layer.Name}  (text)",
+                    LayerKind.Animation => $"{layer.Name}  (animation #{layer.Animation})",
+                    _ => $"{layer.Name}  ({layer.PartLabel()})",
+                };
+                if (ImGui.Selectable(label, path.AsSpan().SequenceEqual(selection), ImGuiSelectableFlags.AllowDoubleClick)) {
+                    Select(path, scroll: false);
+                    if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) {
+                        renamingLayer = layer;
+                        focusRename = true;
+                    }
+                }
 
-            var label = layer.Kind switch
-            {
-                LayerKind.Text => $"{layer.Name}  (text)",
-                LayerKind.Animation => $"{layer.Name}  (animation #{layer.Animation})",
-                _ => $"{layer.Name}  ({layer.PartLabel()})",
-            };
-            if (ImGui.Selectable(label, i == selected, ImGuiSelectableFlags.AllowDoubleClick)) {
-                selected = i;
-                if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) {
-                    renaming = i;
-                    focusRename = true;
+                // A layer picked on the canvas, added or moved is scrolled into view.
+                if (scrollToSelected && path.AsSpan().SequenceEqual(selection)) {
+                    ImGui.SetScrollHereY();
+                    scrollToSelected = false;
                 }
             }
 
-            // A layer picked on the canvas (or just added) is scrolled into view.
-            if (scrollToSelected && i == selected) {
-                ImGui.SetScrollHereY();
-                scrollToSelected = false;
+            if (depth > 0) {
+                ImGui.Unindent(indent * depth);
+            }
+
+            if (layer.Kind == LayerKind.Group && !layer.Collapsed) {
+                DrawLayerRows(layer.Children, path, depth + 1);
             }
         }
     }
 
-    private void DrawLayerControls(List<DesignLayer> layers)
+    private void DrawLayerControls()
     {
         ImGui.Separator();
-        using var disabled = ImRaii.Disabled(Selected is null);
-        if (ImGui.Button("Forward") && Selected is not null && selected < layers.Count - 1) {
-            (layers[selected], layers[selected + 1]) = (layers[selected + 1], layers[selected]);
-            selected++;
-            scrollToSelected = true;
+        var slot = SelectedSlot;
+        using var disabled = ImRaii.Disabled(slot is null);
+        if (slot is not { } s) {
+            ImGui.Button("Forward");
+            ImGui.SameLine();
+            ImGui.Button("Back");
+            ImGui.Button("To front");
+            ImGui.SameLine();
+            ImGui.Button("To back");
+            ImGui.Button("Duplicate");
+            ImGui.SameLine();
+            ImGui.Button("Delete");
+            ImGui.Button("Into group");
+            ImGui.SameLine();
+            ImGui.Button("Out of group");
+            return;
+        }
+
+        var list = s.List;
+        var i = s.Index;
+        if (ImGui.Button("Forward") && i < list.Count - 1) {
+            (list[i], list[i + 1]) = (list[i + 1], list[i]);
+            Select(s.Path[..^1].Append(i + 1).ToArray());
             Changed();
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("Back") && Selected is not null && selected > 0) {
-            (layers[selected], layers[selected - 1]) = (layers[selected - 1], layers[selected]);
-            selected--;
-            scrollToSelected = true;
+        if (ImGui.Button("Back") && i > 0) {
+            (list[i], list[i - 1]) = (list[i - 1], list[i]);
+            Select(s.Path[..^1].Append(i - 1).ToArray());
             Changed();
         }
 
-        if (ImGui.Button("To front") && Selected is not null) {
-            var layer = layers[selected];
-            layers.RemoveAt(selected);
-            layers.Add(layer);
-            selected = layers.Count - 1;
-            scrollToSelected = true;
+        if (ImGui.Button("To front")) {
+            list.RemoveAt(i);
+            list.Add(s.Layer);
+            Select(FindPath(s.Layer));
             Changed();
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("To back") && Selected is not null) {
-            var layer = layers[selected];
-            layers.RemoveAt(selected);
-            layers.Insert(0, layer);
-            selected = 0;
-            scrollToSelected = true;
+        if (ImGui.Button("To back")) {
+            list.RemoveAt(i);
+            list.Insert(0, s.Layer);
+            Select(FindPath(s.Layer));
             Changed();
         }
 
-        if (ImGui.Button("Duplicate") && Selected is not null) {
-            var copy = layers[selected].Clone();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled) && s.Path.Length > 1) {
+            ImGui.SetTooltip("Within its group.");
+        }
+
+        if (ImGui.Button("Duplicate")) {
+            var copy = s.Layer.Clone();
             copy.Name += " copy";
             copy.Position += new Vector2(8, 8);
-            layers.Insert(selected + 1, copy);
-            selected++;
-            scrollToSelected = true;
+            list.Insert(i + 1, copy);
+            Select(FindPath(copy));
             Changed();
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("Delete") && Selected is not null) {
-            layers.RemoveAt(selected);
-            selected = Math.Min(selected, layers.Count - 1);
-            scrollToSelected = true;
+        if (ImGui.Button("Delete")) {
+            list.RemoveAt(i);
+            Select(list.Count == 0 ? s.Path[..^1] : s.Path[..^1].Append(Math.Min(i, list.Count - 1)).ToArray());
             Changed();
         }
 
+        if (ImGui.IsItemHovered() && s.Layer.Kind == LayerKind.Group) {
+            ImGui.SetTooltip("Deletes the group with all its layers (Undo brings them back).");
+        }
+
+        if (ImGui.Button("Into group")) {
+            ImGui.OpenPopup("##into-group");
+        }
+
+        if (ImGui.IsItemHovered()) {
+            ImGui.SetTooltip("Moves it into a group, keeping it where it is on screen.");
+        }
+
+        using (var popup = ImRaii.Popup("##into-group")) {
+            if (popup) {
+                if (!Design.AllLayers().Any(l => l.Kind == LayerKind.Group)) {
+                    ImGui.TextDisabled("No groups yet: use Add group.");
+                }
+
+                DrawGroupTargets(s, Design.Layers, [], Placement.Identity);
+            }
+        }
+
+        ImGui.SameLine();
+        using (ImRaii.Disabled(s.Path.Length < 2)) {
+            if (ImGui.Button("Out of group") && s.Path.Length >= 2 && Resolve(s.Path[..^1]) is { } group) {
+                // Just above its group, in the group's own list, where it is on screen now.
+                var world = s.Parent.Then(s.Layer.Placement());
+                list.RemoveAt(i);
+                SetPlacement(s.Layer, group.Parent.Relative(world));
+                group.List.Insert(group.Index + 1, s.Layer);
+                Select(FindPath(s.Layer));
+                Changed();
+            }
+        }
+    }
+
+    /// <summary>
+    /// The groups the selected layer can move into (not itself, nor one inside it, nor too deep). Returns true once it
+    /// has moved, so nothing more is drawn from the lists as they were.
+    /// </summary>
+    private bool DrawGroupTargets(LayerSlot moving, List<DesignLayer> layers, int[] prefix, Placement parent)
+    {
+        for (var i = layers.Count - 1; i >= 0; i--) {
+            var group = layers[i];
+            if (group.Kind != LayerKind.Group || ReferenceEquals(group, moving.Layer)) {
+                continue;
+            }
+
+            int[] path = [.. prefix, i];
+            var placement = parent.Then(group.Placement());
+            var fits = path.Length + 1 + Height(moving.Layer) <= DesignLayer.MaxDepth;
+            var already = moving.Path.Length == path.Length + 1 && moving.Path.AsSpan()[..^1].SequenceEqual(path);
+            using (ImRaii.Disabled(!fits || already)) {
+                if (ImGui.Selectable($"{new string(' ', prefix.Length * 3)}{group.Name}##g{string.Join('.', path)}")) {
+                    var world = moving.Parent.Then(moving.Layer.Placement());
+                    moving.List.RemoveAt(moving.Index);
+                    SetPlacement(moving.Layer, placement.Relative(world));
+                    group.Children.Add(moving.Layer);
+                    group.Collapsed = false;
+                    Select(FindPath(moving.Layer));
+                    Changed();
+                    ImGui.CloseCurrentPopup();
+                    return true;
+                }
+            }
+
+            if (DrawGroupTargets(moving, group.Children, path, placement)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void DrawCanvas()
@@ -1267,9 +1479,10 @@ internal sealed class DesignerWindow : Window
 
         drawList.PushClipRect(min, max, true);
         DesignRenderer.Draw(drawList, Design, origin, zoom, state, gauges.Textures, gauges.Text, ImGui.GetTime(), showAll);
-        if (Selected is { } layer && DesignRenderer.LayerQuad(Design, layer, gauges.Textures) is { } quad) {
+        if (SelectedSlot is { } shown && DesignRenderer.LayerQuad(Design, shown.Layer, shown.Parent, gauges.Textures) is { } quad) {
             var q = quad.Transform(origin, zoom);
-            drawList.AddQuad(q.TL, q.TR, q.BR, q.BL, layer.Locked ? 0xA0A0A0A0u : 0xFF40D0FFu, 1.5f);
+            var colour = shown.Layer.Locked ? 0xA0A0A0A0u : shown.Layer.Kind == LayerKind.Group ? 0xFF60FF90u : 0xFF40D0FFu;
+            drawList.AddQuad(q.TL, q.TR, q.BR, q.BL, colour, 1.5f);
         }
 
         drawList.PopClipRect();
@@ -1280,13 +1493,21 @@ internal sealed class DesignerWindow : Window
         var hovered = ImGui.IsItemHovered();
         var units = (ImGui.GetMousePos() - origin) / zoom;
         if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left)) {
-            var hit = DesignRenderer.HitTest(Design, gauges.Textures, units);
-            if (hit >= 0) {
-                selected = hit;
-                scrollToSelected = true;
+            // A selected group is dragged as a whole from anywhere inside its outline; otherwise the layer under the
+            // mouse is picked, inside groups too.
+            if (SelectedSlot is { Layer: { Kind: LayerKind.Group, Locked: false } } group &&
+                DesignRenderer.LayerQuad(Design, group.Layer, group.Parent, gauges.Textures) is { } outline &&
+                outline.Contains(units)) {
+                dragging = true;
             }
+            else {
+                var hit = DesignRenderer.HitTest(Design, gauges.Textures, units);
+                if (hit is not null) {
+                    Select(hit);
+                }
 
-            dragging = hit >= 0;
+                dragging = hit is not null;
+            }
         }
 
         if (!ImGui.IsMouseDown(ImGuiMouseButton.Left)) {
@@ -1297,8 +1518,10 @@ internal sealed class DesignerWindow : Window
             dragging = false;
         }
 
-        if (dragging && Selected is { } moving && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 0f)) {
-            moving.Position += ImGui.GetIO().MouseDelta / zoom;
+        if (dragging && SelectedSlot is { } moving && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 0f)) {
+            // The mouse moves in screen units; the layer moves in its group's own frame.
+            var before = units - ImGui.GetIO().MouseDelta / zoom;
+            moving.Layer.Position += moving.Parent.ToLocal(units) - moving.Parent.ToLocal(before);
         }
 
         if (ImGui.IsItemActive() && (ImGui.IsMouseDragging(ImGuiMouseButton.Right, 0f) || ImGui.IsMouseDragging(ImGuiMouseButton.Middle, 0f))) {
@@ -1309,7 +1532,8 @@ internal sealed class DesignerWindow : Window
             zoom = Math.Clamp(zoom * (ImGui.GetIO().MouseWheel > 0 ? 1.1f : 1f / 1.1f), 0.25f, 6f);
         }
 
-        if (hovered && Selected is { Locked: false } nudged) {
+        if (hovered && SelectedSlot is { Layer.Locked: false } nudgedSlot) {
+            var nudged = nudgedSlot.Layer;
             var step = ImGui.GetIO().KeyShift ? 10f : 1f;
             var move = Vector2.Zero;
             move.X += ImGui.IsKeyPressed(ImGuiKey.RightArrow) ? step : 0f;
@@ -1317,7 +1541,8 @@ internal sealed class DesignerWindow : Window
             move.Y += ImGui.IsKeyPressed(ImGuiKey.DownArrow) ? step : 0f;
             move.Y -= ImGui.IsKeyPressed(ImGuiKey.UpArrow) ? step : 0f;
             if (move != Vector2.Zero) {
-                nudged.Position += move;
+                nudged.Position += nudgedSlot.Parent.ToLocal(nudgedSlot.Parent.Centre + move) -
+                                   nudgedSlot.Parent.ToLocal(nudgedSlot.Parent.Centre);
                 Changed();
             }
         }
@@ -1350,6 +1575,9 @@ internal sealed class DesignerWindow : Window
             ImGui.TextDisabled($"{layer.Uld}  part {layer.PartLabel()}");
             changed |= ImGui.Checkbox("High resolution", ref layer.HiRes);
         }
+        else if (layer.Kind == LayerKind.Group) {
+            ImGui.TextDisabled($"Group of {layer.Children.Count} layers: they move, show, hide and lock with it.");
+        }
         else if (layer.Kind == LayerKind.Animation) {
             var current = Design.AnimationById(layer.Animation);
             using (var combo = ImRaii.Combo("Animation", current?.Label() ?? $"#{layer.Animation} (missing)")) {
@@ -1374,7 +1602,7 @@ internal sealed class DesignerWindow : Window
         var locked = ImRaii.Disabled(layer.Locked);
         changed |= ImGui.DragFloat2("Position", ref layer.Position, 0.5f, -5000f, 5000f, "%.1f");
         changed |= ImGui.SliderFloat("Scale", ref layer.Scale, DesignLayer.MinScale, 4f, "%.2fx");
-        if (layer.Kind is LayerKind.Part or LayerKind.Animation) {
+        if (layer.Kind is LayerKind.Part or LayerKind.Animation or LayerKind.Group) {
             changed |= ImGui.SliderFloat("Rotation", ref layer.Rotation, -180f, 180f, "%.0f°");
             changed |= ImGui.Checkbox("Flip left-right", ref layer.FlipX);
             ImGui.SameLine();
@@ -1389,6 +1617,12 @@ internal sealed class DesignerWindow : Window
 
         Widgets.SectionHeader("When");
         changed |= Widgets.EnumCombo("Show when", ref layer.ShowWhen, Conditions);
+        if (layer.Kind == LayerKind.Group) {
+            Widgets.HelpMarker("Its layers show only while this holds, and each still needs its own \"Show when\" too.");
+        }
+        else if (SelectedSlot is { Path.Length: > 1 }) {
+            Widgets.HelpMarker("It is in a group: its group's \"Show when\" has to hold as well.");
+        }
         if (layer.ShowWhen is LayerCondition.TributeSlot or LayerCondition.TributeLit or LayerCondition.CoilSlot or LayerCondition.CoilLit) {
             changed |= ImGui.SliderInt("N", ref layer.Index, 1, 5);
         }
