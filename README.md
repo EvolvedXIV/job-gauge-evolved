@@ -63,7 +63,9 @@ at runtime (nothing from the game is shipped):
   settings by name, or whatever a blade or the centre is lit with right now), the state it shows in (each blade as
   recommended, flank or rear, the centre as flank or rear, the Serpent Offering below or at/above a value, a tribute
   lit, Reawakened, …), whether it fills with the Serpent Offering and which glow it pulses with. Add text layers for
-  the gauge value and the Reawaken timer. Double-click a layer to rename it.
+  the gauge value and the Reawaken timer. Double-click a layer to rename it; lock it (padlock) so clicks on the canvas
+  go to the layers under it. **Undo** and **Redo** (Ctrl+Z, Ctrl+Y) go back and forth over the last 30 changes; a
+  whole drag or slider move is one change.
 - Saved designs: **Save as…** names the design and saves it as a file in the plugin's settings folder
   (`designs/<Job>/<name>.json`), apart from the settings, so it survives updates and switching versions. The design
   dropdown lists them all to switch between (it asks before dropping unsaved changes); **Save** updates the open one,
@@ -151,8 +153,8 @@ There are two channels:
   change, so only players who opted in get it, and only while it is newer than the stable version. Stable builds
   never contain the testing tools.
 
-1. Bump `<Version>` in `JobGaugeEvolved/JobGaugeEvolved.csproj` and push. A testing version must be newer than the
-   current stable one.
+1. Bump `<Version>` in `JobGaugeEvolved/JobGaugeEvolved.csproj` and push: the last number for small changes
+   (0.3.4.0 → 0.3.4.1), the third for new features. A testing version must be newer than the current stable one.
 2. Then either:
    - run the **Release** workflow (GitHub → Actions → Release → Run workflow, on the default branch) and pick the
      channel. It builds and tests the plugin, publishes the GitHub release here with `JobGaugeEvolved.zip`, and

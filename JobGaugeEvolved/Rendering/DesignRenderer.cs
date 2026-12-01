@@ -81,12 +81,12 @@ internal static class DesignRenderer
             Vector2.Zero, Vector2.One);
     }
 
-    /// <summary>The front-most visible layer under a point in gauge units, or -1.</summary>
+    /// <summary>The front-most visible, unlocked layer under a point in gauge units, or -1.</summary>
     public static int HitTest(GaugeDesign design, GameTextureCache textures, Vector2 point)
     {
         for (var i = design.Layers.Count - 1; i >= 0; i--) {
             var layer = design.Layers[i];
-            if (layer.Visible && LayerQuad(layer, textures) is { } quad && quad.Contains(point)) {
+            if (layer.Visible && !layer.Locked && LayerQuad(layer, textures) is { } quad && quad.Contains(point)) {
                 return i;
             }
         }
