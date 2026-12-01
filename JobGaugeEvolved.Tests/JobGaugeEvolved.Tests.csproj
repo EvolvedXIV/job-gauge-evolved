@@ -27,6 +27,9 @@
         <Compile Include="../JobGaugeEvolved/Rendering/GameTextures.cs" Link="Plugin/GameTextures.cs" />
         <Compile Include="../JobGaugeEvolved/Rendering/Recolor.cs" Link="Plugin/Recolor.cs" />
         <Compile Include="../JobGaugeEvolved/Rendering/LayerGeometry.cs" Link="Plugin/LayerGeometry.cs" />
+        <Compile Include="../JobGaugeEvolved/Rendering/ShapeGeometry.cs" Link="Plugin/ShapeGeometry.cs" />
+        <Compile Include="../JobGaugeEvolved/Rendering/PolygonClip.cs" Link="Plugin/PolygonClip.cs" />
+        <Compile Include="../JobGaugeEvolved/Rendering/GlowMesh.cs" Link="Plugin/GlowMesh.cs" />
         <Compile Include="../JobGaugeEvolved/Configuration/GaugeDesign.cs" Link="Plugin/GaugeDesign.cs" />
         <Compile Include="../JobGaugeEvolved/Configuration/DesignLibrary.cs" Link="Plugin/DesignLibrary.cs" />
         <Compile Include="../JobGaugeEvolved/Windows/UndoHistory.cs" Link="Plugin/UndoHistory.cs" />

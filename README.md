@@ -81,6 +81,16 @@ at runtime (nothing from the game is shipped):
   the middle of another layer's fill line (the top edge of what that layer's fill level leaves) and moves with it,
   without being cut off itself; its position becomes an offset from that point. For a surface or a glow riding on
   the Serpent Offering liquid, say.
+- Shapes: **Add shape** makes a layer that is a glow along a square, rectangle, parallelogram (with a slant),
+  circle or oval, semicircle or rhombus: no fill, only the glow, going outward (corners rounded), inward (stopping
+  before the middle) or both ways, with its width, where across it the glow is brightest, a colour (its own, a
+  setting, or what a blade or the centre is lit with; gradients run across the glow), opacity, intensity, additive
+  blending and the same pulses as parts (exploding drifts the glow outward as it fades).
+- Masks: every layer and group except text has a **Mask**: a shape that keeps only what is inside it, or only what
+  is outside it. It sits in the layer's own frame (offset, size and rotation of its own) and moves, scales, turns and
+  flips with the layer; **Fit to the layer** sizes it to what the layer draws. A group's mask cuts all its layers,
+  together with each layer's own. The selected layer's mask is dashed on the canvas (pink: keep inside, blue: keep
+  outside).
 - Saved designs: **Save as…** names the design and saves it as a file in the plugin's settings folder
   (`designs/<Job>/<name>.json`), apart from the settings, so it survives updates and switching versions. The design
   dropdown lists them all to switch between (it asks before dropping unsaved changes); **Save** updates the open one,

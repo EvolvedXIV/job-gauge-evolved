@@ -97,6 +97,30 @@ internal sealed class DesignerWindow : Window
         (PulseMode.Opacity, "Opacity (fades in and out)"),
     ];
 
+    private static readonly (ShapeKind, string)[] ShapeKinds =
+    [
+        (ShapeKind.Square, "Square"),
+        (ShapeKind.Rectangle, "Rectangle"),
+        (ShapeKind.Parallelogram, "Parallelogram"),
+        (ShapeKind.Circle, "Circle / oval"),
+        (ShapeKind.SemiCircle, "Semicircle"),
+        (ShapeKind.Rhombus, "Rhombus"),
+    ];
+
+    private static readonly (GlowDirection, string)[] GlowDirections =
+    [
+        (GlowDirection.Outward, "Outward"),
+        (GlowDirection.Inward, "Inward"),
+        (GlowDirection.Both, "Both ways"),
+    ];
+
+    private static readonly (MaskMode, string)[] MaskModes =
+    [
+        (MaskMode.None, "No mask"),
+        (MaskMode.KeepInside, "Keep inside (cut what is outside)"),
+        (MaskMode.KeepOutside, "Keep outside (cut what is inside)"),
+    ];
+
     private static readonly (LayerFollow, string)[] Follows =
     [
         (LayerFollow.None, "Nothing (its own position)"),
@@ -695,8 +719,9 @@ internal sealed class DesignerWindow : Window
         ref look.Recolor, ref look.Colour, ref look.CustomColour, ref look.Saturation, ref look.Brightness);
 
     /// <summary>The look settings, for a part layer's fields or a <see cref="LayerLook"/>.</summary>
+    /// <param name="texture">A texture's look; without one (a shape's glow) there is no colour mode.</param>
     private bool DrawLook(ref float opacity, ref float intensity, ref bool additive, ref RecolorMode recolor,
-        ref ColourSource colour, ref Vector4 customColour, ref float saturation, ref float brightness)
+        ref ColourSource colour, ref Vector4 customColour, ref float saturation, ref float brightness, bool texture = true)
     {
         var changed = false;
         changed |= ImGui.SliderFloat("Opacity", ref opacity, 0f, 1f, "%.2f");
@@ -704,10 +729,13 @@ internal sealed class DesignerWindow : Window
         Widgets.HelpMarker("Above 1 it is drawn again on top of itself: brighter glows, especially additive.");
         changed |= ImGui.Checkbox("Additive", ref additive);
 
-        changed |= Widgets.EnumCombo("Colour mode", ref recolor, RecolorModes);
-        Widgets.HelpMarker("Multiply only keeps colour the texture already has (a teal glow can't turn red).\n" +
-                           "Colourise turns it into brightness first, so any colour works.\n" +
-                           "Hue shift turns the texture's hues to the colour's hue, keeping its own variation.");
+        if (texture) {
+            changed |= Widgets.EnumCombo("Colour mode", ref recolor, RecolorModes);
+            Widgets.HelpMarker("Multiply only keeps colour the texture already has (a teal glow can't turn red).\n" +
+                               "Colourise turns it into brightness first, so any colour works.\n" +
+                               "Hue shift turns the texture's hues to the colour's hue, keeping its own variation.");
+        }
+
         changed |= Widgets.EnumCombo("Colour", ref colour, ColourSources);
         if (colour == ColourSource.Custom) {
             changed |= ImGui.ColorEdit4("Its colour", ref customColour, ImGuiColorEditFlags.AlphaBar);
@@ -725,7 +753,7 @@ internal sealed class DesignerWindow : Window
             ImGui.TextDisabled("change it in the gauge's settings (/jge)");
         }
 
-        if (recolor == RecolorMode.HueShift) {
+        if (texture && recolor == RecolorMode.HueShift) {
             changed |= ImGui.SliderFloat("Saturation", ref saturation, 0f, 2f, "%.2fx");
             changed |= ImGui.SliderFloat("Brightness", ref brightness, 0f, 2f, "%.2fx");
         }
@@ -1216,6 +1244,22 @@ internal sealed class DesignerWindow : Window
             InsertNew(new DesignLayer { Name = "Group", Kind = LayerKind.Group });
         }
 
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Add shape")) {
+            ImGui.OpenPopup("##add-shape");
+        }
+
+        using (var popup = ImRaii.Popup("##add-shape")) {
+            if (popup) {
+                ImGui.TextDisabled("A glow along a shape's edge:");
+                foreach (var (kind, name) in ShapeKinds) {
+                    if (ImGui.Selectable(name)) {
+                        InsertNew(NewShape(kind, name));
+                    }
+                }
+            }
+        }
+
         ImGui.TextDisabled("parts: Add to design in the explorer");
         ImGui.Separator();
 
@@ -1295,8 +1339,13 @@ internal sealed class DesignerWindow : Window
                     LayerKind.Group => $"{layer.Name}  (group, {layer.Children.Count})",
                     LayerKind.Text => $"{layer.Name}  (text)",
                     LayerKind.Animation => $"{layer.Name}  (animation #{layer.Animation})",
+                    LayerKind.Shape => $"{layer.Name}  (shape)",
                     _ => $"{layer.Name}  ({layer.PartLabel()})",
                 };
+                if (layer.Mask.Active) {
+                    label += "  [mask]";
+                }
+
                 if (ImGui.Selectable(label, path.AsSpan().SequenceEqual(selection), ImGuiSelectableFlags.AllowDoubleClick)) {
                     Select(path, scroll: false);
                     if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) {
@@ -1494,6 +1543,16 @@ internal sealed class DesignerWindow : Window
             drawList.AddQuad(q.TL, q.TR, q.BR, q.BL, colour, 1.5f);
         }
 
+        // The selected layer's mask, dashed.
+        if (SelectedSlot is { Layer.Mask.Active: true } masked) {
+            var at = DesignRenderer.Place(Design, masked.Layer, masked.Parent, gauges.Textures, state);
+            var outline = DesignRenderer.MaskOutline(masked.Layer.Mask, at);
+            var mask = masked.Layer.Mask.Mode == MaskMode.KeepInside ? 0xFFFF60E0u : 0xFF60A0FFu;
+            for (var i = 0; i < outline.Length; i++) {
+                Widgets.DashedLine(drawList, origin + outline[i] * zoom, origin + outline[(i + 1) % outline.Length] * zoom, mask, 1.5f);
+            }
+        }
+
         drawList.PopClipRect();
 
         // Interaction: click to select, drag to move, right or middle drag to pan, arrow keys to nudge.
@@ -1602,6 +1661,9 @@ internal sealed class DesignerWindow : Window
 
             ImGui.TextDisabled("Its look is set in the Animations tab.");
         }
+        else if (layer.Kind == LayerKind.Shape) {
+            ImGui.TextDisabled("A glow along a shape's edge (no fill).");
+        }
 
         Widgets.SectionHeader("Place");
         changed |= ImGui.Checkbox("Locked", ref layer.Locked);
@@ -1640,7 +1702,7 @@ internal sealed class DesignerWindow : Window
         changed |= ImGui.DragFloat2(layer.Follow == LayerFollow.FillEdge ? "Offset" : "Position", ref layer.Position, 0.5f,
             -5000f, 5000f, "%.1f");
         changed |= ImGui.SliderFloat("Scale", ref layer.Scale, DesignLayer.MinScale, 4f, "%.2fx");
-        if (layer.Kind is LayerKind.Part or LayerKind.Animation or LayerKind.Group) {
+        if (layer.Kind is LayerKind.Part or LayerKind.Animation or LayerKind.Group or LayerKind.Shape) {
             changed |= ImGui.SliderFloat("Rotation", ref layer.Rotation, -180f, 180f, "%.0f°");
             changed |= ImGui.Checkbox("Flip left-right", ref layer.FlipX);
             ImGui.SameLine();
@@ -1652,6 +1714,24 @@ internal sealed class DesignerWindow : Window
         }
 
         locked.Dispose();
+
+        if (layer.Kind == LayerKind.Shape) {
+            Widgets.SectionHeader("Shape");
+            changed |= DrawShapeSettings("Shape", ref layer.Shape, ref layer.ShapeSize, ref layer.Slant);
+
+            Widgets.SectionHeader("Glow");
+            changed |= Widgets.EnumCombo("Goes", ref layer.Glow, GlowDirections);
+            changed |= ImGui.SliderFloat("Width", ref layer.GlowWidth, 0f, 100f, "%.1f");
+            Widgets.HelpMarker("How far it reaches from the edge. Inward it stops before the middle of the shape.");
+            var peak = layer.GlowPeak * 100f;
+            if (ImGui.SliderFloat("Brightest at", ref peak, 0f, 100f, "%.0f%% of the width")) {
+                layer.GlowPeak = peak / 100f;
+                changed = true;
+            }
+
+            Widgets.HelpMarker("0% is brightest at the shape's edge, fading away from it; higher moves the brightest " +
+                               "line out into the glow (it fades both ways from there).");
+        }
 
         Widgets.SectionHeader("When");
         changed |= Widgets.EnumCombo("Show when", ref layer.ShowWhen, Conditions);
@@ -1672,6 +1752,9 @@ internal sealed class DesignerWindow : Window
 
         if (layer.Kind is LayerKind.Part or LayerKind.Animation) {
             changed |= Widgets.EnumCombo("Fill level", ref layer.Fill, FillSources);
+        }
+
+        if (layer.Kind is LayerKind.Part or LayerKind.Animation or LayerKind.Shape) {
             changed |= Widgets.EnumCombo("Pulse with", ref layer.Pulse, PulseSources);
             Widgets.HelpMarker("Always pulses on the timing below. The glows follow the timing (and the Pulse switch) " +
                                "of that glow in the gauge's settings.");
@@ -1687,15 +1770,89 @@ internal sealed class DesignerWindow : Window
             }
         }
 
-        if (layer.Kind == LayerKind.Part) {
+        if (layer.Kind is LayerKind.Part or LayerKind.Shape) {
             Widgets.SectionHeader("Look");
             changed |= DrawLook(ref layer.Opacity, ref layer.Intensity, ref layer.Additive, ref layer.Recolor,
-                ref layer.Colour, ref layer.CustomColour, ref layer.Saturation, ref layer.Brightness);
+                ref layer.Colour, ref layer.CustomColour, ref layer.Saturation, ref layer.Brightness,
+                texture: layer.Kind == LayerKind.Part);
+        }
+
+        if (layer.Kind != LayerKind.Text) {
+            changed |= DrawMask(layer);
         }
 
         if (changed) {
             Changed();
         }
+    }
+
+    /// <summary>A new shape layer with a size that suits the shape.</summary>
+    private static DesignLayer NewShape(ShapeKind kind, string name) => new()
+    {
+        Name = name.Split(' ')[0],
+        Kind = LayerKind.Shape,
+        Shape = kind,
+        ShapeSize = kind switch
+        {
+            ShapeKind.Square or ShapeKind.Circle => new Vector2(60f, 60f),
+            ShapeKind.Rhombus => new Vector2(60f, 80f),
+            _ => new Vector2(80f, 40f),
+        },
+        Additive = true,
+    };
+
+    /// <summary>Which shape, its size (one for a square) and a parallelogram's slant.</summary>
+    private static bool DrawShapeSettings(string label, ref ShapeKind kind, ref Vector2 size, ref float slant)
+    {
+        var changed = Widgets.EnumCombo(label, ref kind, ShapeKinds);
+        if (kind == ShapeKind.Square) {
+            changed |= ImGui.DragFloat("Size", ref size.X, 0.5f, 1f, DesignLayer.MaxShapeSize, "%.1f");
+        }
+        else {
+            changed |= ImGui.DragFloat2("Width, height", ref size, 0.5f, 1f, DesignLayer.MaxShapeSize, "%.1f");
+        }
+
+        if (kind == ShapeKind.Parallelogram) {
+            changed |= ImGui.SliderFloat("Slant", ref slant, -DesignLayer.MaxSlant, DesignLayer.MaxSlant, "%.0f°");
+        }
+
+        return changed;
+    }
+
+    /// <summary>The mask settings of a layer or group.</summary>
+    private bool DrawMask(DesignLayer layer)
+    {
+        Widgets.SectionHeader("Mask");
+        var mask = layer.Mask;
+        var changed = Widgets.EnumCombo("Mask", ref mask.Mode, MaskModes);
+        Widgets.HelpMarker(layer.Kind == LayerKind.Group
+            ? "Limits what all its layers draw to the inside or the outside of a shape, together with each layer's own " +
+              "mask. Text isn't masked."
+            : "Limits what it draws to the inside or the outside of a shape. A group's mask cuts it too.");
+        if (!mask.Active) {
+            return changed;
+        }
+
+        ImGui.TextDisabled("It moves, scales, turns and flips with the layer (dashed on the canvas).");
+        using (ImRaii.PushId("mask")) {
+            changed |= DrawShapeSettings("Mask shape", ref mask.Shape, ref mask.Size, ref mask.Slant);
+            changed |= ImGui.DragFloat2("Mask offset", ref mask.Offset, 0.5f, -5000f, 5000f, "%.1f");
+            changed |= ImGui.SliderFloat("Mask rotation", ref mask.Rotation, -180f, 180f, "%.0f°");
+            if (ImGui.SmallButton("Fit to the layer") && DesignRenderer.OwnBounds(Design, layer, gauges.Textures) is { } box) {
+                mask.Size = new Vector2(box.W, box.H);
+                mask.Offset = new Vector2(box.X + box.W / 2f, box.Y + box.H / 2f);
+                mask.Rotation = 0f;
+                if (mask.Shape == ShapeKind.Square) {
+                    mask.Shape = ShapeKind.Rectangle;
+                }
+
+                changed = true;
+            }
+
+            Widgets.HelpMarker("Sizes the mask to the box around what the layer draws, unturned.");
+        }
+
+        return changed;
     }
 
     private void Changed()
