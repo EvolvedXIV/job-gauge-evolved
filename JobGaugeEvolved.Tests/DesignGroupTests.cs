@@ -96,3 +96,37 @@ public class DesignGroupTests
         Assert.Equal(3, (int)LayerKind.Group);   // appended after Part, Text and Animation: saved designs keep their kinds' numbers
     }
 }
+
+public class LayerTreeTests
+{
+    // The list shows the front at the top: a higher index in the same list is above.
+    [Fact]
+    public void ALayerFromAboveGoesOnTopOfTheGroup() =>
+        Assert.Equal(3, LayerTree.IndexForMoveInto([5], [2], childCount: 3));
+
+    [Fact]
+    public void ALayerFromBelowGoesAtTheBottomOfTheGroup() =>
+        Assert.Equal(0, LayerTree.IndexForMoveInto([1], [2], childCount: 3));
+
+    [Fact]
+    public void AboveAndBelowAreDecidedWhereThePathsPart()
+    {
+        // A layer inside another group, which is above the target group: on top.
+        Assert.Equal(4, LayerTree.IndexForMoveInto([3, 0, 1], [2], childCount: 4));
+
+        // A layer at the top level, below a group nested in a group above it: at the bottom.
+        Assert.Equal(0, LayerTree.IndexForMoveInto([1], [4, 2], childCount: 2));
+
+        // Siblings inside the same group.
+        Assert.Equal(2, LayerTree.IndexForMoveInto([0, 3], [0, 1], childCount: 2));
+        Assert.Equal(0, LayerTree.IndexForMoveInto([0, 0], [0, 1], childCount: 2));
+    }
+
+    [Fact]
+    public void ALayerAlreadyInsideStaysAboveThePartItCameFrom()
+    {
+        // From group 2's sub-group at 1, into group 2 itself: just above that sub-group.
+        Assert.Equal(2, LayerTree.IndexForMoveInto([2, 1, 0], [2], childCount: 3));
+        Assert.Equal(3, LayerTree.IndexForMoveInto([2, 2, 4], [2], childCount: 3));
+    }
+}

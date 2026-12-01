@@ -481,6 +481,33 @@ public sealed class DesignAnimation
     }
 }
 
+/// <summary>Positions in the layer tree. Paths are indices from the top list into groups.</summary>
+internal static class LayerTree
+{
+    /// <summary>
+    /// Where a layer moving into a group goes among the group's layers, so its place in the stack doesn't jump: on
+    /// top if it was above (in front of) the group, at the bottom if it was below, and just above the part of the group
+    /// it came from if it was already inside it (in a group within).
+    /// </summary>
+    /// <param name="layerPath">The moving layer's path.</param>
+    /// <param name="groupPath">The group's path (not the layer itself, nor inside it).</param>
+    /// <param name="childCount">How many layers the group holds now.</param>
+    public static int IndexForMoveInto(IReadOnlyList<int> layerPath, IReadOnlyList<int> groupPath, int childCount)
+    {
+        var k = 0;
+        while (k < layerPath.Count && k < groupPath.Count && layerPath[k] == groupPath[k]) {
+            k++;
+        }
+
+        if (k == groupPath.Count && k < layerPath.Count) {
+            return Math.Min(layerPath[k] + 1, childCount);
+        }
+
+        // Where their paths part, the later index is drawn in front (higher in the list).
+        return k < layerPath.Count && k < groupPath.Count && layerPath[k] > groupPath[k] ? childCount : 0;
+    }
+}
+
 internal static class Sane
 {
     public static float Clamp(float value, float min, float max, float fallback) =>

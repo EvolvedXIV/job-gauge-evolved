@@ -1402,7 +1402,8 @@ internal sealed class DesignerWindow : Window
         }
 
         if (ImGui.IsItemHovered()) {
-            ImGui.SetTooltip("Moves it into a group, keeping it where it is on screen.");
+            ImGui.SetTooltip("Moves it into a group, keeping it where it is on screen: on top of the group's layers if it " +
+                             "was above the group, at the bottom if it was below.");
         }
 
         using (var popup = ImRaii.Popup("##into-group")) {
@@ -1447,10 +1448,12 @@ internal sealed class DesignerWindow : Window
             var already = moving.Path.Length == path.Length + 1 && moving.Path.AsSpan()[..^1].SequenceEqual(path);
             using (ImRaii.Disabled(!fits || already)) {
                 if (ImGui.Selectable($"{new string(' ', prefix.Length * 3)}{group.Name}##g{string.Join('.', path)}")) {
+                    // On top if it was above the group, at the bottom if below (worked out before it is removed).
+                    var index = LayerTree.IndexForMoveInto(moving.Path, path, group.Children.Count);
                     var world = moving.Parent.Then(moving.Layer.Placement());
                     moving.List.RemoveAt(moving.Index);
                     SetPlacement(moving.Layer, placement.Relative(world));
-                    group.Children.Add(moving.Layer);
+                    group.Children.Insert(Math.Min(index, group.Children.Count), moving.Layer);
                     group.Collapsed = false;
                     Select(FindPath(moving.Layer));
                     Changed();
